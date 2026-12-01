@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import logging
 import mimetypes
 from pathlib import Path
@@ -13,7 +13,7 @@ import voluptuous as vol
 
 from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, Unauthorized, UnknownUser
 from homeassistant.helpers import config_validation as cv, device_registry as dr, entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -173,6 +173,10 @@ async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 SERVICE_UPLOAD_MEDIA = "upload_media"
+SERVICE_CREATE_EVENT = "create_event"
+SERVICE_UPDATE_EVENT = "update_event"
+SERVICE_DELETE_EVENT = "delete_event"
+SERVICE_GET_EVENTS = "get_events"
 SERVICE_CREATE_CHORE = "create_chore"
 SERVICE_UPDATE_CHORE = "update_chore"
 SERVICE_COMPLETE_CHORE = "complete_chore"
@@ -207,6 +211,57 @@ UPLOAD_MEDIA_SCHEMA = vol.Schema(
         **_FRAME_ID_FIELD,
     }
 )
+
+CREATE_EVENT_SCHEMA = vol.Schema(
+    {
+        vol.Required("summary"): _SUMMARY,
+        # A bare date makes an all-day event; a date and time makes a timed one.
+        # cv.date first: cv.datetime also accepts a bare date (as midnight).
+        vol.Required("start"): vol.Any(cv.date, cv.datetime),
+        vol.Optional("end"): vol.Any(cv.date, cv.datetime),
+        vol.Optional("description"): cv.string,
+        vol.Optional("location"): cv.string,
+        # Unlike chores, Skylight keeps one event for all its assignees.
+        vol.Optional("assignees"): vol.All(cv.ensure_list, [cv.string]),
+        vol.Optional("category_ids"): vol.All(cv.ensure_list, [cv.string]),
+        **_FRAME_ID_FIELD,
+    }
+)
+
+
+_EVENT_TIME = vol.Any(cv.date, cv.datetime)  # cv.date first; see CREATE_EVENT_SCHEMA
+
+UPDATE_EVENT_SCHEMA = vol.Schema(
+    {
+        vol.Required("event_id"): vol.All(cv.string, vol.Length(min=1)),
+        vol.Optional("summary"): _SUMMARY,
+        vol.Optional("start"): _EVENT_TIME,
+        vol.Optional("end"): _EVENT_TIME,
+        vol.Optional("description"): cv.string,
+        vol.Optional("location"): cv.string,
+        # Replaces the event's family members; an empty list unassigns it.
+        vol.Optional("assignees"): vol.All(cv.ensure_list, [cv.string]),
+        vol.Optional("category_ids"): vol.All(cv.ensure_list, [cv.string]),
+        **_FRAME_ID_FIELD,
+    }
+)
+
+DELETE_EVENT_SCHEMA = vol.Schema(
+    {
+        vol.Required("event_id"): vol.All(cv.string, vol.Length(min=1)),
+        **_FRAME_ID_FIELD,
+    }
+)
+
+GET_EVENTS_SCHEMA = vol.Schema(
+    {
+        vol.Optional("start"): cv.date,
+        vol.Optional("end"): cv.date,
+        vol.Optional("query"): cv.string,
+        **_FRAME_ID_FIELD,
+    }
+)
+
 
 def _has_assignee(data: dict) -> dict:
     """A normal chore needs an assignee; an up-for-grabs chore is
@@ -476,6 +531,162 @@ async def _create_chore(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]
     )
 
 
+def _event_window(start, end):
+    """Normalise a start/end pair: (start, end, all_day).
+
+    A bare date is all-day and ends the next day by default (HA's exclusive end
+    convention); a date and time is timed and ends an hour later by default.
+    Naive times use HA's time zone.
+    """
+    all_day = not isinstance(start, datetime)
+    if end is not None and isinstance(end, datetime) == all_day:
+        raise HomeAssistantError(
+            "Start and end must both be dates (all-day) or both be date and time."
+        )
+    if all_day:
+        end = end or start + timedelta(days=1)
+    else:
+        tz = dt_util.get_default_time_zone()
+        start = start if start.tzinfo else start.replace(tzinfo=tz)
+        end = end or start + timedelta(hours=1)
+        end = end if end.tzinfo else end.replace(tzinfo=tz)
+    if end <= start:
+        raise HomeAssistantError("The event has to end after it starts.")
+    return start, end, all_day
+
+
+async def _create_event(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> None:
+    """Create an event on the frame's own calendar, optionally for family members.
+
+    This is what ``calendar.create_event`` can't do: the generic HA action has no
+    way to say whose event it is, so events made there show up unassigned.
+    """
+    start, end, all_day = _event_window(data["start"], data.get("end"))
+    category_ids = list(data.get("category_ids") or [])
+    if names := data.get("assignees"):
+        category_ids += await _resolve_assignees(api, frame_id, names)
+    await api.create_calendar_event(
+        frame_id,
+        summary=data["summary"],
+        starts_at=start.isoformat(),
+        ends_at=end.isoformat(),
+        all_day=all_day,
+        description=data.get("description"),
+        location=data.get("location"),
+        category_ids=list(dict.fromkeys(category_ids)) or None,
+        timezone=str(dt_util.get_default_time_zone()),
+    )
+
+
+async def _update_event(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> None:
+    """Change only the supplied fields of one event, including who it's for."""
+    attributes: dict[str, Any] = {}
+    if "summary" in data:
+        attributes["summary"] = data["summary"]
+    for key in ("description", "location"):
+        if key in data:
+            attributes[key] = data[key] or ""
+    if "start" in data:
+        start, end, all_day = _event_window(data["start"], data.get("end"))
+        attributes.update(
+            starts_at=start.isoformat(), ends_at=end.isoformat(), all_day=all_day
+        )
+    elif "end" in data:
+        raise HomeAssistantError("Pass start together with end when moving an event.")
+    if "assignees" in data or "category_ids" in data:
+        category_ids = list(data.get("category_ids") or [])
+        if names := data.get("assignees"):
+            category_ids += await _resolve_assignees(api, frame_id, names)
+        attributes["category_ids"] = list(dict.fromkeys(category_ids))
+    if not attributes:
+        raise HomeAssistantError("Nothing to change: pass at least one field to update.")
+    attributes["timezone"] = str(dt_util.get_default_time_zone())
+    await api.update_calendar_event(frame_id, data["event_id"], attributes)
+
+
+async def _delete_event(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> None:
+    await api.delete_calendar_event(frame_id, data["event_id"])
+
+
+def _event_category_ids(ev: Mapping[str, Any]) -> list[str]:
+    """Family-member (category) IDs on one calendar event, whichever shape the feed uses.
+
+    The create/update body takes a flat ``category_ids`` list, but the read feed has been
+    seen to carry members elsewhere, so accept the attribute and JSON:API relationship forms.
+    """
+    def ids_of(value: Any) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, dict):
+            value = value.get("data", value)
+            if isinstance(value, dict):
+                value = [value]
+        if not isinstance(value, (list, tuple)):
+            value = [value]
+        out = []
+        for item in value:
+            item_id = item.get("id") if isinstance(item, dict) else item
+            if item_id not in (None, ""):
+                out.append(str(item_id))
+        return out
+
+    attrs = ev.get("attributes") or {}
+    rels = ev.get("relationships") or {}
+    for value in (
+        attrs.get("category_ids"), attrs.get("categories"), attrs.get("category_id"),
+        rels.get("categories"), rels.get("category"),
+    ):
+        if found := ids_of(value):
+            return found
+    _LOGGER.debug(
+        "Skylight event %s: no family members found (attribute keys %s, relationship keys %s)",
+        ev.get("id"), sorted(attrs), sorted(rels),
+    )
+    return []
+
+
+async def _get_events(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> dict:
+    """List events with their Skylight IDs and family members (read-only).
+
+    calendar.get_events returns neither, so edits and deletes need this to find
+    the event they mean.
+    """
+    start: date = data.get("start") or dt_util.now().date()
+    end: date = data.get("end") or start + timedelta(days=14)
+    if end < start:
+        raise HomeAssistantError("end must not be before start.")
+    query = (data.get("query") or "").strip().casefold()
+    names = {
+        str(c.get("id")): (c.get("attributes") or {}).get("label") or ""
+        for c in (await api.get_categories(frame_id)).get("data", []) or []
+    }
+    raw = await api.get_calendar_events(
+        frame_id, start.isoformat(), (end + timedelta(days=1)).isoformat(),
+        timezone=str(dt_util.get_default_time_zone()),
+    )
+    events = []
+    for ev in raw.get("data", []) or []:
+        attrs = ev.get("attributes") or {}
+        summary = attrs.get("summary") or ""
+        if query and query not in summary.casefold():
+            continue
+        ids = _event_category_ids(ev)
+        events.append(
+            {
+                "event_id": str(ev.get("id")),
+                "summary": summary,
+                "start": attrs.get("starts_at"),
+                "end": attrs.get("ends_at"),
+                "all_day": bool(attrs.get("all_day")),
+                "location": attrs.get("location") or "",
+                "description": attrs.get("description") or "",
+                "assignees": [names.get(i, i) for i in ids],
+            }
+        )
+    events.sort(key=lambda e: e["start"] or "")
+    return {"events": events}
+
+
 async def _update_chore(
     api: SkylightAPI, frame_id: str, data: Mapping[str, Any]
 ) -> None:
@@ -612,6 +823,9 @@ async def _add_recipe_to_grocery(
 
 # (service name, schema, coordinator to refresh afterwards, action)
 _WRITE_SERVICES: tuple[tuple[str, vol.Schema, str, ServiceAction], ...] = (
+    (SERVICE_CREATE_EVENT, CREATE_EVENT_SCHEMA, "calendar_coordinator", _create_event),
+    (SERVICE_UPDATE_EVENT, UPDATE_EVENT_SCHEMA, "calendar_coordinator", _update_event),
+    (SERVICE_DELETE_EVENT, DELETE_EVENT_SCHEMA, "calendar_coordinator", _delete_event),
     (SERVICE_CREATE_CHORE, CREATE_CHORE_SCHEMA, "sensor_coordinator", _create_chore),
     (SERVICE_UPDATE_CHORE, UPDATE_CHORE_SCHEMA, "sensor_coordinator", _update_chore),
     (SERVICE_COMPLETE_CHORE, COMPLETE_CHORE_SCHEMA, "sensor_coordinator", _complete_chore),
@@ -631,7 +845,7 @@ _WRITE_SERVICES: tuple[tuple[str, vol.Schema, str, ServiceAction], ...] = (
     ),
 )
 
-_ALL_SERVICES = (SERVICE_UPLOAD_MEDIA, *(name for name, *_ in _WRITE_SERVICES))
+_ALL_SERVICES = (SERVICE_UPLOAD_MEDIA, SERVICE_GET_EVENTS, *(name for name, *_ in _WRITE_SERVICES))
 
 
 async def _async_authorize_frame_write(
@@ -762,6 +976,19 @@ def _async_register_services(hass: HomeAssistant) -> None:
             _make_write_handler(hass, coordinator_key, action),
             schema=schema,
         )
+
+    async def _handle_get_events(call: ServiceCall) -> ServiceResponse:
+        entry_data = _resolve_entry(hass, call.data.get("frame_id"))
+        await _async_authorize_frame_write(hass, call, entry_data["frame_id"])
+        try:
+            return await _get_events(entry_data["api"], entry_data["frame_id"], call.data)
+        except SkylightAPIError as err:
+            raise HomeAssistantError(f"Skylight rejected {DOMAIN}.get_events: {err}") from err
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_GET_EVENTS, _handle_get_events,
+        schema=GET_EVENTS_SCHEMA, supports_response=SupportsResponse.ONLY,
+    )
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
