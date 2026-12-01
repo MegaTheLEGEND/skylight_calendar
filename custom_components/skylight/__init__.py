@@ -213,8 +213,9 @@ CREATE_EVENT_SCHEMA = vol.Schema(
     {
         vol.Required("summary"): _SUMMARY,
         # A bare date makes an all-day event; a date and time makes a timed one.
-        vol.Required("start"): vol.Any(cv.datetime, cv.date),
-        vol.Optional("end"): vol.Any(cv.datetime, cv.date),
+        # cv.date first: cv.datetime also accepts a bare date (as midnight).
+        vol.Required("start"): vol.Any(cv.date, cv.datetime),
+        vol.Optional("end"): vol.Any(cv.date, cv.datetime),
         vol.Optional("description"): cv.string,
         vol.Optional("location"): cv.string,
         # Unlike chores, Skylight keeps one event for all its assignees.

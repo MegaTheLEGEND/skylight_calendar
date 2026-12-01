@@ -72,6 +72,14 @@ class CreateEventTests(unittest.TestCase):
         with self.assertRaises(HomeAssistantError):
             self.run_action(summary="x", start=datetime(2026, 12, 1, 9), end=datetime(2026, 12, 1, 8))
 
+    def test_schema_tries_date_before_datetime(self):
+        # cv.datetime accepts "2026-12-02" as midnight, which would turn an
+        # all-day event into a one-hour timed one. cv.date must win for bare dates.
+        from pathlib import Path
+        src = (Path(__file__).resolve().parents[1] / "custom_components/skylight/__init__.py").read_text()
+        self.assertIn('vol.Required("start"): vol.Any(cv.date, cv.datetime)', src)
+        self.assertIn('vol.Optional("end"): vol.Any(cv.date, cv.datetime)', src)
+
     def test_unknown_name_is_an_error(self):
         with self.assertRaises(HomeAssistantError):
             self.run_action(summary="x", start=date(2026, 12, 1), assignees=["Robbie"])
