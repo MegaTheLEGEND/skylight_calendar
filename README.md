@@ -360,6 +360,9 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 |---|---|
 | `skylight.upload_media` | Send a photo or short video to the frame. See [Uploading photos and videos](#uploading-photos-and-videos). |
 | `skylight.create_event` | Add a calendar event, optionally for one or more family members. See [Creating calendar events](#creating-calendar-events). |
+| `skylight.get_events` | List events with their IDs and family members. Returns data. |
+| `skylight.update_event` | Change an event's title, time, notes, place or family members. |
+| `skylight.delete_event` | Permanently delete one event. |
 | `skylight.create_chore` | Add a chore for one or more family members. Skylight creates one chore per person. |
 | `skylight.update_chore` | Change the reward and/or emoji of an existing chore. |
 | `skylight.complete_chore` | Complete a chore and credit a chosen family member, including up-for-grabs chores. |
@@ -553,6 +556,27 @@ data:
 ```
 
 Pass a bare date for an all-day event. As with Home Assistant's calendar actions, the end date of an all-day event is exclusive, so a two-day trip on 1 and 2 September is `start: "2026-09-01"`, `end: "2026-09-03"`. Events created this way go on the frame's own Skylight calendar.
+
+### Changing or deleting an event
+
+`calendar.get_events` doesn't return event IDs or who an event is for, so use `skylight.get_events` to find the event, then pass its `event_id` to `skylight.update_event` or `skylight.delete_event`. Only the fields you pass to `update_event` change; `assignees` replaces the list, and an empty list unassigns the event.
+
+```yaml
+action: skylight.get_events
+data:
+  start: "2026-12-16"
+  end: "2026-12-16"
+  query: pajama
+response_variable: found
+```
+
+```yaml
+action: skylight.update_event
+data:
+  event_id: "{{ found.events[0].event_id }}"
+  start: "2026-12-16"        # all day
+  assignees: [Amelia]
+```
 
 ---
 

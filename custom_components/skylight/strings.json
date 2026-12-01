@@ -116,6 +116,84 @@
         }
       }
     },
+    "update_event": {
+      "name": "Update event",
+      "description": "Change an event on the frame's calendar: title, time, notes, place or family members. Only the fields you pass change.",
+      "fields": {
+        "event_id": {
+          "name": "Event ID",
+          "description": "The event's ID from skylight.get_events. calendar.get_events doesn't return it."
+        },
+        "summary": {
+          "name": "Title",
+          "description": "New title."
+        },
+        "start": {
+          "name": "Start",
+          "description": "New start: a date for all day, or a date and time. Moving an event needs start; end defaults as in Create event."
+        },
+        "end": {
+          "name": "End",
+          "description": "New end, same type as Start. Only used together with Start."
+        },
+        "assignees": {
+          "name": "Assignees",
+          "description": "Family member names. Replaces who the event is for; an empty list unassigns it."
+        },
+        "category_ids": {
+          "name": "Family member IDs",
+          "description": "Category IDs, as an alternative to Assignees."
+        },
+        "description": {
+          "name": "Description",
+          "description": "New notes."
+        },
+        "location": {
+          "name": "Location",
+          "description": "New location."
+        },
+        "frame_id": {
+          "name": "Frame ID",
+          "description": "Target frame ID. Only required when multiple Skylight frames are configured. When omitted, the single configured frame is used."
+        }
+      }
+    },
+    "delete_event": {
+      "name": "Delete event",
+      "description": "Permanently delete one event from the frame's calendar.",
+      "fields": {
+        "event_id": {
+          "name": "Event ID",
+          "description": "The event's ID from skylight.get_events. calendar.get_events doesn't return it."
+        },
+        "frame_id": {
+          "name": "Frame ID",
+          "description": "Target frame ID. Only required when multiple Skylight frames are configured. When omitted, the single configured frame is used."
+        }
+      }
+    },
+    "get_events": {
+      "name": "Get events",
+      "description": "List events with their IDs and family members, for use with Update event and Delete event.",
+      "fields": {
+        "start": {
+          "name": "Start",
+          "description": "First day to list. Defaults to today."
+        },
+        "end": {
+          "name": "End",
+          "description": "Last day to list (inclusive). Defaults to 14 days after Start."
+        },
+        "query": {
+          "name": "Title contains",
+          "description": "Only events whose title contains this text (case-insensitive)."
+        },
+        "frame_id": {
+          "name": "Frame ID",
+          "description": "Target frame ID. Only required when multiple Skylight frames are configured. When omitted, the single configured frame is used."
+        }
+      }
+    },
     "create_chore": {
       "name": "Create chore",
       "description": "Add a chore to the frame's chore chart, assigned to one or more family members. Skylight creates a separate chore per assignee.",
