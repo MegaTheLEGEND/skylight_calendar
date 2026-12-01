@@ -138,6 +138,14 @@ class CreateEventTests(unittest.TestCase):
         out = self.act("_get_events", start=date(2026, 12, 1), query="dentist")
         self.assertEqual([e["summary"] for e in out["events"]], ["Zach dentist"])
 
+    def test_event_category_ids_shapes(self):
+        f = self.scope["_event_category_ids"]
+        self.assertEqual(f({"attributes": {"category_ids": [1, 2]}}), ["1", "2"])
+        self.assertEqual(f({"attributes": {"categories": [{"id": 3}]}}), ["3"])
+        self.assertEqual(f({"relationships": {"category": {"data": {"id": "4"}}}}), ["4"])
+        self.assertEqual(f({"relationships": {"categories": {"data": [{"id": "5"}]}}}), ["5"])
+        self.assertEqual(f({"attributes": {}, "id": 9}), [])
+
     def test_unknown_name_is_an_error(self):
         with self.assertRaises(HomeAssistantError):
             self.run_action(summary="x", start=date(2026, 12, 1), assignees=["Robbie"])

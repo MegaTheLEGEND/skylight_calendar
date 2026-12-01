@@ -608,6 +608,43 @@ async def _delete_event(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]
     await api.delete_calendar_event(frame_id, data["event_id"])
 
 
+def _event_category_ids(ev: Mapping[str, Any]) -> list[str]:
+    """Family-member (category) IDs on one calendar event, whichever shape the feed uses.
+
+    The create/update body takes a flat ``category_ids`` list, but the read feed has been
+    seen to carry members elsewhere, so accept the attribute and JSON:API relationship forms.
+    """
+    def ids_of(value: Any) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, dict):
+            value = value.get("data", value)
+            if isinstance(value, dict):
+                value = [value]
+        if not isinstance(value, (list, tuple)):
+            value = [value]
+        out = []
+        for item in value:
+            item_id = item.get("id") if isinstance(item, dict) else item
+            if item_id not in (None, ""):
+                out.append(str(item_id))
+        return out
+
+    attrs = ev.get("attributes") or {}
+    rels = ev.get("relationships") or {}
+    for value in (
+        attrs.get("category_ids"), attrs.get("categories"), attrs.get("category_id"),
+        rels.get("categories"), rels.get("category"),
+    ):
+        if found := ids_of(value):
+            return found
+    _LOGGER.debug(
+        "Skylight event %s: no family members found (attribute keys %s, relationship keys %s)",
+        ev.get("id"), sorted(attrs), sorted(rels),
+    )
+    return []
+
+
 async def _get_events(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> dict:
     """List events with their Skylight IDs and family members (read-only).
 
@@ -633,10 +670,7 @@ async def _get_events(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) 
         summary = attrs.get("summary") or ""
         if query and query not in summary.casefold():
             continue
-        rel = (((ev.get("relationships") or {}).get("categories") or {}).get("data")) or []
-        ids = [str(i) for i in (attrs.get("category_ids") or [])] or [
-            str(r.get("id")) for r in rel if r.get("id") is not None
-        ]
+        ids = _event_category_ids(ev)
         events.append(
             {
                 "event_id": str(ev.get("id")),
