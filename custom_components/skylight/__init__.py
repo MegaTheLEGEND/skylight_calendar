@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import logging
 import mimetypes
 from pathlib import Path
@@ -173,6 +173,7 @@ async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 SERVICE_UPLOAD_MEDIA = "upload_media"
+SERVICE_CREATE_EVENT = "create_event"
 SERVICE_CREATE_CHORE = "create_chore"
 SERVICE_UPDATE_CHORE = "update_chore"
 SERVICE_COMPLETE_CHORE = "complete_chore"
@@ -207,6 +208,22 @@ UPLOAD_MEDIA_SCHEMA = vol.Schema(
         **_FRAME_ID_FIELD,
     }
 )
+
+CREATE_EVENT_SCHEMA = vol.Schema(
+    {
+        vol.Required("summary"): _SUMMARY,
+        # A bare date makes an all-day event; a date and time makes a timed one.
+        vol.Required("start"): vol.Any(cv.datetime, cv.date),
+        vol.Optional("end"): vol.Any(cv.datetime, cv.date),
+        vol.Optional("description"): cv.string,
+        vol.Optional("location"): cv.string,
+        # Unlike chores, Skylight keeps one event for all its assignees.
+        vol.Optional("assignees"): vol.All(cv.ensure_list, [cv.string]),
+        vol.Optional("category_ids"): vol.All(cv.ensure_list, [cv.string]),
+        **_FRAME_ID_FIELD,
+    }
+)
+
 
 def _has_assignee(data: dict) -> dict:
     """A normal chore needs an assignee; an up-for-grabs chore is
@@ -476,6 +493,46 @@ async def _create_chore(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]
     )
 
 
+async def _create_event(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> None:
+    """Create an event on the frame's own calendar, optionally for family members.
+
+    This is what ``calendar.create_event`` can't do: the generic HA action has no
+    way to say whose event it is, so events made there show up unassigned.
+    """
+    start = data["start"]
+    end = data.get("end")
+    all_day = not isinstance(start, datetime)
+    if end is not None and isinstance(end, datetime) == all_day:
+        raise HomeAssistantError(
+            "Start and end must both be dates (all-day) or both be date and time."
+        )
+    if all_day:
+        # HA's convention: an all-day event ends the day after its last day.
+        end = end or start + timedelta(days=1)
+    else:
+        tz = dt_util.get_default_time_zone()
+        start = start if start.tzinfo else start.replace(tzinfo=tz)
+        end = end or start + timedelta(hours=1)
+        end = end if end.tzinfo else end.replace(tzinfo=tz)
+    if end <= start:
+        raise HomeAssistantError("The event has to end after it starts.")
+
+    category_ids = list(data.get("category_ids") or [])
+    if names := data.get("assignees"):
+        category_ids += await _resolve_assignees(api, frame_id, names)
+    await api.create_calendar_event(
+        frame_id,
+        summary=data["summary"],
+        starts_at=start.isoformat(),
+        ends_at=end.isoformat(),
+        all_day=all_day,
+        description=data.get("description"),
+        location=data.get("location"),
+        category_ids=list(dict.fromkeys(category_ids)) or None,
+        timezone=str(dt_util.get_default_time_zone()),
+    )
+
+
 async def _update_chore(
     api: SkylightAPI, frame_id: str, data: Mapping[str, Any]
 ) -> None:
@@ -612,6 +669,7 @@ async def _add_recipe_to_grocery(
 
 # (service name, schema, coordinator to refresh afterwards, action)
 _WRITE_SERVICES: tuple[tuple[str, vol.Schema, str, ServiceAction], ...] = (
+    (SERVICE_CREATE_EVENT, CREATE_EVENT_SCHEMA, "calendar_coordinator", _create_event),
     (SERVICE_CREATE_CHORE, CREATE_CHORE_SCHEMA, "sensor_coordinator", _create_chore),
     (SERVICE_UPDATE_CHORE, UPDATE_CHORE_SCHEMA, "sensor_coordinator", _update_chore),
     (SERVICE_COMPLETE_CHORE, COMPLETE_CHORE_SCHEMA, "sensor_coordinator", _complete_chore),

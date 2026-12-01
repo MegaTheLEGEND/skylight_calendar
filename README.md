@@ -359,6 +359,7 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 | Action | What it does |
 |---|---|
 | `skylight.upload_media` | Send a photo or short video to the frame. See [Uploading photos and videos](#uploading-photos-and-videos). |
+| `skylight.create_event` | Add a calendar event, optionally for one or more family members. See [Creating calendar events](#creating-calendar-events). |
 | `skylight.create_chore` | Add a chore for one or more family members. Skylight creates one chore per person. |
 | `skylight.update_chore` | Change the reward and/or emoji of an existing chore. |
 | `skylight.complete_chore` | Complete a chore and credit a chosen family member, including up-for-grabs chores. |
@@ -537,6 +538,21 @@ data:
   end_date_time: "2026-09-01 15:00:00"
   location: Dr Smith's office
 ```
+
+### Events for a family member
+
+`calendar.create_event` can't say whose event it is, so events made with it show up unassigned. Use `skylight.create_event` to give an event to one or more family members, which is useful for children who don't have a calendar of their own. Names are matched case-insensitively against the frame's profiles, and the event shows in each person's colour.
+
+```yaml
+action: skylight.create_event
+data:
+  summary: Dentist
+  start: "2026-09-01 14:00:00"   # end defaults to one hour later
+  assignees: [Amelia]
+  location: Dr Smith's office
+```
+
+Pass a bare date for an all-day event. As with Home Assistant's calendar actions, the end date of an all-day event is exclusive, so a two-day trip on 1 and 2 September is `start: "2026-09-01"`, `end: "2026-09-03"`. Events created this way go on the frame's own Skylight calendar.
 
 ---
 

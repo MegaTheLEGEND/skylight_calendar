@@ -29,6 +29,71 @@ upload_media:
       selector:
         text: {}
 
+create_event:
+  name: Create event
+  description: >-
+    Add an event to the frame's own calendar, optionally assigned to one or
+    more family members so it shows in their colour on the frame.
+  fields:
+    summary:
+      name: Title
+      description: What the event is.
+      required: true
+      example: Dentist
+      selector:
+        text: {}
+    start:
+      name: Start
+      description: >-
+        A date for an all-day event, or a date and time for a timed one.
+        Times without a zone use Home Assistant's time zone.
+      required: true
+      example: "2026-12-10 15:00:00"
+      selector:
+        text: {}
+    end:
+      name: End
+      description: >-
+        Same type as Start. Defaults to one hour after Start for a timed
+        event, or the next day for an all-day event (the end date is
+        exclusive, as in Home Assistant's calendar actions).
+      example: "2026-12-10 16:00:00"
+      selector:
+        text: {}
+    assignees:
+      name: Assignees
+      description: >-
+        Family member names, one or several, matched case-insensitively
+        against the frame's profiles. One event is shared by all of them.
+      example: '["Amelia"]'
+      selector:
+        object: {}
+    category_ids:
+      name: Family member IDs
+      description: Category IDs to assign, as an alternative to Assignees.
+      example: '["23469502"]'
+      selector:
+        object: {}
+    description:
+      name: Description
+      description: Notes shown with the event.
+      selector:
+        text:
+          multiline: true
+    location:
+      name: Location
+      description: Where the event is.
+      selector:
+        text: {}
+    frame_id:
+      name: Frame ID
+      description: >-
+        Target frame ID. Only required when multiple Skylight frames are
+        configured. When omitted, the single configured frame is used.
+      example: "5377413"
+      selector:
+        text: {}
+
 create_chore:
   name: Create chore
   description: >-
