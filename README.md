@@ -32,6 +32,7 @@ The YAML examples use current Home Assistant syntax. On releases before 2024.8, 
 
 ---
 
+<!-- ha-marketplace:exclude-start -->
 ## Installation
 
 Every step works from a web browser on any computer, phone or tablet that can open Home Assistant.
@@ -103,6 +104,7 @@ scp -r custom_components/skylight root@homeassistant.local:/config/custom_compon
 **4. Restart Home Assistant**, then continue with [Setup](#setup).
 
 To update a manual install later, replace the `skylight` folder with the new one and restart.
+<!-- ha-marketplace:exclude-end -->
 
 ---
 
