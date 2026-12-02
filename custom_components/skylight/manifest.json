@@ -1,12 +1,17 @@
 {
   "domain": "skylight",
   "name": "Skylight",
-  "version": "3.0.0",
+  "codeowners": [
+    "@megathelegend",
+    "@devinslick"
+  ],
+  "config_flow": true,
   "documentation": "https://github.com/MegaTheLEGEND/skylight_calendar",
-  "issue_tracker": "https://github.com/MegaTheLEGEND/skylight_calendar/issues",
-  "requirements": ["python-dateutil>=2.8"],
-  "codeowners": ["@megathelegend", "@devinslick"],
   "integration_type": "hub",
   "iot_class": "cloud_polling",
-  "config_flow": true
+  "issue_tracker": "https://github.com/MegaTheLEGEND/skylight_calendar/issues",
+  "requirements": [
+    "python-dateutil>=2.8"
+  ],
+  "version": "3.0.0"
 }
