@@ -1,12 +1,13 @@
 {
   "domain": "skylight",
   "name": "Skylight",
-  "version": "3.0.0",
-  "documentation": "https://github.com/MegaTheLEGEND/skylight_calendar",
-  "issue_tracker": "https://github.com/MegaTheLEGEND/skylight_calendar/issues",
-  "requirements": ["python-dateutil>=2.8"],
+  "categories": ["productivity_information.calendars_todos", "productivity_information.shopping_groceries"],
   "codeowners": ["@megathelegend", "@devinslick"],
+  "config_flow": true,
+  "documentation": "https://github.com/MegaTheLEGEND/skylight_calendar",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
-  "config_flow": true
+  "issue_tracker": "https://github.com/MegaTheLEGEND/skylight_calendar/issues",
+  "requirements": ["python-dateutil>=2.8"],
+  "version": "3.0.0"
 }

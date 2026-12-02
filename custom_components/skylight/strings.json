@@ -208,7 +208,7 @@
         },
         "category_ids": {
           "name": "Family member IDs",
-          "description": "Category IDs to assign, as an alternative to Assignees. Read them off the assignee_id of an existing chore in sensor.<frame>_chores_today."
+          "description": "Category IDs to assign, as an alternative to Assignees. Read them off the assignee_id of an existing chore in the frame's Chores today sensor (its entity id ends in `_chores_today`)."
         },
         "start": {
           "name": "Date",
