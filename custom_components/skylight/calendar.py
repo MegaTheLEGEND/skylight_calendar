@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import logging
 from typing import Any
-
-from dateutil.parser import parse as parse_datetime
 
 from homeassistant.components.calendar import (
     CalendarEntity,
@@ -79,6 +77,22 @@ async def async_setup_entry(
     entry.async_on_unload(coord.async_add_listener(_handle_update))
 
 
+def _parse_wire_datetime(value: str) -> date | datetime:
+    """Parse a Skylight wire datetime: a bare date is an all-day marker."""
+    if len(value) == 10:
+        return date.fromisoformat(value)
+    if (parsed := dt_util.parse_datetime(value)) is not None:
+        return parsed
+    raise ValueError(f"Unparsable Skylight datetime: {value}")
+
+
+def _as_datetime(value: date | datetime) -> datetime:
+    """Normalise a CalendarEvent start/end (date or datetime) to a datetime."""
+    if isinstance(value, datetime):
+        return value
+    return dt_util.start_of_local_day(value)
+
+
 def _parse_events(
     raw_events: dict, source_id: str | None = None, source_key: str | None = None
 ) -> list[CalendarEvent]:
@@ -107,14 +121,20 @@ def _parse_events(
         if not starts or not ends:
             continue
         try:
-            start_dt = parse_datetime(starts)
-            end_dt = parse_datetime(ends)
-        except (ValueError, TypeError):
+            start = _parse_wire_datetime(starts)
+            end = _parse_wire_datetime(ends)
+        except ValueError:
             continue
+        if not isinstance(start, datetime):
+            # All-day: HA wants an exclusive end date. Skylight sends the inclusive
+            # last day (or a timestamp at the frame's midnight) — normalise to date
+            # and always advance by one day so the final day is kept.
+            end_date = end.date() if isinstance(end, datetime) else end
+            end = end_date + timedelta(days=1)
         events.append(
             CalendarEvent(
-                start=start_dt,
-                end=end_dt,
+                start=start,
+                end=end,
                 summary=attrs.get("summary") or "Skylight Event",
                 description=attrs.get("description") or "",
                 location=attrs.get("location") or "",
@@ -192,16 +212,10 @@ class _SkylightCalendarBase(
     @property
     def event(self) -> CalendarEvent | None:
         now = dt_util.now()
-        for ev in self._all_events():
-            start = ev.start if isinstance(ev.start, datetime) else None
-            end = ev.end if isinstance(ev.end, datetime) else None
-            if start and end and start <= now <= end:
-                return ev
-        upcoming = [
-            e for e in self._all_events()
-            if isinstance(e.start, datetime) and e.start >= now
-        ]
-        upcoming.sort(key=lambda e: e.start)
+        # An event still running has the earliest start of everything that
+        # ends in the future, so sorting by start puts it first.
+        upcoming = [e for e in self._all_events() if _as_datetime(e.end) > now]
+        upcoming.sort(key=lambda e: _as_datetime(e.start))
         return upcoming[0] if upcoming else None
 
     async def async_get_events(
@@ -210,16 +224,13 @@ class _SkylightCalendarBase(
         start_date: datetime,
         end_date: datetime,
     ) -> list[CalendarEvent]:
-        result = []
-        for ev in self._all_events():
-            ev_start = ev.start if isinstance(ev.start, datetime) else None
-            ev_end = ev.end if isinstance(ev.end, datetime) else None
-            if not ev_start or not ev_end:
-                continue
-            if ev_end < start_date or ev_start > end_date:
-                continue
-            result.append(ev)
-        return result
+        # Strict overlap, with all-day events compared as local midnights, so a
+        # bare-date event never hits a date/datetime comparison error.
+        return [
+            ev
+            for ev in self._all_events()
+            if _as_datetime(ev.start) < end_date and _as_datetime(ev.end) > start_date
+        ]
 
     # ── Writes ──────────────────────────────────────────────────────────
 

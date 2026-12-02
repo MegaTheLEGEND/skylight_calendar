@@ -29,7 +29,8 @@
       "code_rejected": "That code was rejected. Codes expire in about 30 seconds, so open the sign-in link again for a fresh one.",
       "invalid_code": "That doesn't look like a Skylight authorization code. Paste the value of `code=` from the address bar (or the whole URL).",
       "cannot_connect": "Couldn't reach Skylight. Check Home Assistant's internet connection and try again.",
-      "no_frames": "No Skylight frames were found on this account."
+      "no_frames": "No Skylight frames were found on this account.",
+      "wrong_account": "That account can't see the frame this entry is set up with. Sign in with the account that owns this frame."
     },
     "abort": {
       "already_configured": "This Skylight frame is already configured.",
