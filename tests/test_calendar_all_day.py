@@ -1,9 +1,13 @@
 """Calendar entity: all-day events and date/datetime range handling.
 
-Skylight addresses an all-day event with bare dates and an *inclusive* last
-day. Home Assistant wants a bare ``date`` start and an *exclusive* end. The
-entity also has to mix ``date`` and ``datetime`` events in one comparison
-without a TypeError.
+Skylight marks all-day events with an explicit ``all_day`` flag and expresses
+their bounds as midnights with an offset (``2026-12-20T00:00:00.000-06:00``) —
+recorded from a live frame for both Google-synced and Skylight-native events.
+The end is *exclusive* (the midnight after the last day), the same convention
+Home Assistant uses. Parsing those as plain datetimes rendered every birthday,
+bill and anniversary as a midnight-to-midnight *timed* block. The entity also
+has to mix ``date`` and ``datetime`` events in one comparison without a
+TypeError.
 
 Run from the repository root: python -m unittest discover -s tests -v
 """
@@ -52,7 +56,7 @@ NOW = datetime(2030, 10, 11, 12, 0, 0)  # naive on purpose: same clock as the st
 def load_calendar_nodes():
     """Compile the parsing helpers and the two read methods without Home Assistant."""
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-    wanted_functions = {"_parse_wire_datetime", "_as_datetime", "_parse_events"}
+    wanted_functions = {"_parse_wire_datetime", "_as_datetime", "_to_all_day", "_parse_events"}
     wanted_methods = {"event", "async_get_events"}
     nodes = []
     for node in tree.body:
@@ -79,46 +83,71 @@ def feed(*events):
     return {"data": [{"id": f"e{i}", "attributes": attrs} for i, attrs in enumerate(events)]}
 
 
+# Wire shapes recorded from a live frame (frame timezone America/Chicago).
+MIDNIGHT = "T00:00:00.000-06:00"
+
+
 class ParseTests(unittest.TestCase):
     def setUp(self):
         self.scope = load_calendar_nodes()
         self.parse = self.scope["_parse_events"]
 
-    def test_single_day_all_day_keeps_its_day(self):
-        # Inclusive same-day end would be a zero-length event if passed through.
-        [ev] = self.parse(feed({"summary": "School closed", "starts_at": "2030-10-10", "ends_at": "2030-10-10"}))
-        self.assertEqual((ev.start, ev.end), (date(2030, 10, 10), date(2030, 10, 11)))
+    def test_all_day_midnight_timestamps_become_dates(self):
+        # A one-day native event exactly as the API returns it.
+        [ev] = self.parse(feed({"summary": "Anniversary", "all_day": True,
+                                "starts_at": "2026-12-20" + MIDNIGHT, "ends_at": "2026-12-21" + MIDNIGHT}))
+        self.assertEqual((ev.start, ev.end), (date(2026, 12, 20), date(2026, 12, 21)))
         self.assertEqual(ev.uid, "e0")
 
-    def test_multi_day_all_day_keeps_its_last_day(self):
-        [ev] = self.parse(feed({"summary": "Camping", "starts_at": "2030-10-10", "ends_at": "2030-10-12"}))
-        self.assertEqual((ev.start, ev.end), (date(2030, 10, 10), date(2030, 10, 13)))
+    def test_multi_day_all_day_end_is_exclusive_and_not_extended(self):
+        # Advent: Dec 1-24 on the frame; the API's end is Dec 25 midnight.
+        [ev] = self.parse(feed({"summary": "Advent 2026", "all_day": True,
+                                "starts_at": "2026-12-01" + MIDNIGHT, "ends_at": "2026-12-25" + MIDNIGHT}))
+        self.assertEqual((ev.start, ev.end), (date(2026, 12, 1), date(2026, 12, 25)))
 
-    def test_all_day_with_midnight_timestamp_end(self):
-        # Some feeds carry the end as a timestamp at the frame's midnight.
-        [ev] = self.parse(feed({"starts_at": "2030-10-10", "ends_at": "2030-10-12T00:00:00+00:00"}))
-        self.assertEqual(ev.end, date(2030, 10, 13))
+    def test_zero_length_all_day_shows_one_day(self):
+        # The API accepts ends_at == starts_at; render it on its single day.
+        [ev] = self.parse(feed({"all_day": True, "starts_at": "2026-12-22" + MIDNIGHT, "ends_at": "2026-12-22" + MIDNIGHT}))
+        self.assertEqual((ev.start, ev.end), (date(2026, 12, 22), date(2026, 12, 23)))
 
-    def test_timed_event_is_untouched(self):
-        [ev] = self.parse(feed({"starts_at": "2030-10-10T09:00:00-05:00", "ends_at": "2030-10-10T10:00:00-05:00"}))
-        self.assertEqual(ev.start, datetime(2030, 10, 10, 9, 0, tzinfo=timezone(timedelta(hours=-5))))
-        self.assertEqual(ev.end, datetime(2030, 10, 10, 10, 0, tzinfo=timezone(timedelta(hours=-5))))
+    def test_bare_dates_are_all_day_and_exclusive(self):
+        # Some feeds carry bare dates; same exclusive convention.
+        [a] = self.parse(feed({"all_day": True, "starts_at": "2026-12-01", "ends_at": "2026-12-02"}))
+        self.assertEqual((a.start, a.end), (date(2026, 12, 1), date(2026, 12, 2)))
+        [b] = self.parse(feed({"starts_at": "2026-12-01", "ends_at": "2026-12-01"}))  # no flag at all
+        self.assertEqual((b.start, b.end), (date(2026, 12, 1), date(2026, 12, 2)))
+
+    def test_timed_events_are_untouched(self):
+        [ev] = self.parse(feed({"all_day": False, "starts_at": "2026-12-10T15:00:00.000-06:00", "ends_at": "2026-12-10T16:00:00.000-06:00"}))
+        six = timezone(timedelta(hours=-6))
+        self.assertEqual((ev.start, ev.end), (datetime(2026, 12, 10, 15, 0, tzinfo=six), datetime(2026, 12, 10, 16, 0, tzinfo=six)))
+
+    def test_multi_day_timed_event_stays_timed(self):
+        # "Broken Bow Girls Trip": spans days, all_day false — must stay a datetime pair.
+        [ev] = self.parse(feed({"all_day": False, "starts_at": "2027-01-22T19:30:00.000-06:00", "ends_at": "2027-01-24T20:30:00.000-06:00"}))
+        self.assertIsInstance(ev.start, datetime)
+        self.assertIsInstance(ev.end, datetime)
+
+    def test_midnight_values_without_the_flag_stay_timed(self):
+        # Only all_day (or a bare date) makes an event all-day — never the clock value.
+        [ev] = self.parse(feed({"all_day": False, "starts_at": "2026-12-20" + MIDNIGHT, "ends_at": "2026-12-21" + MIDNIGHT}))
+        self.assertIsInstance(ev.start, datetime)
 
     def test_unparsable_and_naive_values_are_skipped(self):
         out = self.parse(feed(
-            {"starts_at": "not-a-date", "ends_at": "2030-10-12"},
-            {"starts_at": "2030-10-10T09:00:00", "ends_at": "2030-10-10T10:00:00"},  # no offset
-            {"starts_at": None, "ends_at": "2030-10-12"},
+            {"all_day": True, "starts_at": "not-a-date", "ends_at": "2026-12-12"},
+            {"all_day": False, "starts_at": "2026-12-10T09:00:00", "ends_at": "2026-12-10T10:00:00"},  # no offset
+            {"starts_at": None, "ends_at": "2026-12-12"},
         ))
         self.assertEqual(out, [])
 
     def test_source_filtering_still_applies(self):
         raw = {"data": [
-            {"id": 1, "attributes": {"starts_at": "2030-10-10", "ends_at": "2030-10-10"},
+            {"id": 1, "attributes": {"all_day": True, "starts_at": "2026-12-01", "ends_at": "2026-12-02"},
              "relationships": {"source_calendar": {"data": {"id": "7087507"}}}},
-            {"id": 2, "attributes": {"starts_at": "2030-10-10", "ends_at": "2030-10-10", "calendar_id": "https://x/cal"},
+            {"id": 2, "attributes": {"all_day": True, "starts_at": "2026-12-01", "ends_at": "2026-12-02", "calendar_id": "https://x/cal"},
              "relationships": {}},
-            {"id": 3, "attributes": {"starts_at": "2030-10-10", "ends_at": "2030-10-10"}},
+            {"id": 3, "attributes": {"all_day": True, "starts_at": "2026-12-01", "ends_at": "2026-12-02"}},
         ]}
         self.assertEqual([e.uid for e in self.parse(raw)], ["1", "2", "3"])
         self.assertEqual([e.uid for e in self.parse(raw, source_id="7087507")], ["1"])
@@ -126,8 +155,8 @@ class ParseTests(unittest.TestCase):
 
     def test_wire_parser(self):
         f = self.scope["_parse_wire_datetime"]
-        self.assertEqual(f("2030-10-10"), date(2030, 10, 10))
-        self.assertIsInstance(f("2030-10-10T09:00:00+00:00"), datetime)
+        self.assertEqual(f("2026-12-20"), date(2026, 12, 20))
+        self.assertIsInstance(f("2026-12-20T00:00:00.000-06:00"), datetime)
         with self.assertRaises(ValueError):
             f("nope-nope-no")
 

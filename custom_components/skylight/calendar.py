@@ -93,6 +93,23 @@ def _as_datetime(value: date | datetime) -> datetime:
     return dt_util.start_of_local_day(value)
 
 
+def _to_all_day(start: date | datetime, end: date | datetime) -> tuple[date, date]:
+    """Collapse an all-day event to Home Assistant's date form.
+
+    Skylight marks all-day events with ``all_day`` and expresses their bounds as
+    midnights (``2026-12-20T00:00:00.000-06:00``), or as bare dates on some
+    feeds. In both forms the end is *exclusive* — the midnight after the last
+    day — which is exactly Home Assistant's convention, so no day is added.
+    Skylight accepts ``ends_at == starts_at`` as a zero-length event; show it
+    on its single day rather than as nothing.
+    """
+    start_day = start.date() if isinstance(start, datetime) else start
+    end_day = end.date() if isinstance(end, datetime) else end
+    if end_day <= start_day:
+        end_day = start_day + timedelta(days=1)
+    return start_day, end_day
+
+
 def _parse_events(
     raw_events: dict, source_id: str | None = None, source_key: str | None = None
 ) -> list[CalendarEvent]:
@@ -125,12 +142,8 @@ def _parse_events(
             end = _parse_wire_datetime(ends)
         except ValueError:
             continue
-        if not isinstance(start, datetime):
-            # All-day: HA wants an exclusive end date. Skylight sends the inclusive
-            # last day (or a timestamp at the frame's midnight) — normalise to date
-            # and always advance by one day so the final day is kept.
-            end_date = end.date() if isinstance(end, datetime) else end
-            end = end_date + timedelta(days=1)
+        if attrs.get("all_day") or not isinstance(start, datetime):
+            start, end = _to_all_day(start, end)
         events.append(
             CalendarEvent(
                 start=start,
