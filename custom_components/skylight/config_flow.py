@@ -135,9 +135,12 @@ class SkylightConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return _authorize_url(self._challenge)
 
     async def async_step_user(
-        self, user_input: dict[str, Any] | None = None
+        self,
+        user_input: dict[str, Any] | None = None,
+        *,
+        errors: dict[str, str] | None = None,
     ) -> FlowResult:
-        errors: dict[str, str] = {}
+        errors = dict(errors or {})
         email = self._email
 
         if user_input is not None:
@@ -329,6 +332,27 @@ class SkylightConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def _finish_reauth(self) -> FlowResult:
         entry = self._reauth_entry
         assert entry is not None
+        # A valid code from a different account must not silently rebind the
+        # entry to a frame that account cannot see: the integration would then
+        # fail every poll with no hint why. Verify ownership first.
+        frame_id = str(entry.data[CONF_FRAME_ID])
+        api = SkylightAPI(
+            session=async_get_clientsession(self.hass),
+            access_token=self._access_token,
+            refresh_token=self._refresh_token,
+            device_fingerprint=self._device_fingerprint,
+        )
+        try:
+            frames = await api.get_frames()
+        except (SkylightAuthError, SkylightAPIError):
+            _LOGGER.exception("Failed to verify frame ownership during reauth")
+            return await self.async_step_user(errors={"base": "cannot_connect"})
+        if frame_id not in {str(frame["id"]) for frame in frames}:
+            _LOGGER.warning(
+                "Reauth account does not own frame %s; entry left unchanged", frame_id
+            )
+            return await self.async_step_user(errors={"base": "wrong_account"})
+
         new_data = {
             **entry.data,
             CONF_ACCESS_TOKEN: self._access_token,
