@@ -178,6 +178,10 @@ class SkylightAPI:
         self._refresh_token = refresh_token
         self._device_fingerprint = device_fingerprint or ""
         self._token_update_cb = token_update_cb
+        # Single-flight refresh: concurrent 401s must not stampede the OAuth
+        # endpoint — if Skylight rotates refresh tokens, the second caller's
+        # already-consumed token would be rejected and strand the entry.
+        self._refresh_lock = asyncio.Lock()
         # GET url -> (etag, raw body), for the handful of getters marked
         # cacheable=True. The raw text is stored rather than the parsed object so
         # a caller can never mutate another poll's data.
@@ -238,6 +242,10 @@ class SkylightAPI:
             "User-Agent": USER_AGENT,
             "Skylight-Api-Version": API_VERSION,
         }
+        # The token this request actually went out with: the 401 handler hands
+        # it to the refresh so a caller that waited on the lock behind a
+        # concurrent refresh can skip the second refresh entirely.
+        sent_token = self._access_token
         if json_body is not None:
             headers["Content-Type"] = "application/json"
 
@@ -277,7 +285,7 @@ class SkylightAPI:
                 raise SkylightAPIError(f"GET {path} → 304 without a cached body")
             if resp.status == 401 and _retry:
                 _LOGGER.debug("Skylight 401 on %s — refreshing token", path)
-                await self._refresh_access_token()
+                await self._refresh_access_token(stale_token=sent_token)
                 return await self._request(
                     method,
                     path,
@@ -320,59 +328,65 @@ class SkylightAPI:
                 return {}
             return _json.loads(text)
 
-    async def _refresh_access_token(self) -> None:
-        payload = {
-            "grant_type": "refresh_token",
-            "refresh_token": self._refresh_token,
-            "client_id": CLIENT_ID,
-            "scope": "everything",
-            "skylight_api_client_device_fingerprint": self._device_fingerprint,
-            "skylight_api_client_device_platform": "web",
-            "skylight_api_client_device_name": "home-assistant",
-            "skylight_api_client_device_os_version": "10",
-            "skylight_api_client_device_app_version": "unknown",
-            "skylight_api_client_device_hardware": "3",
-            "source": "web",
-        }
-        headers = {
-            "Content-Type": "application/x-www-form-urlencoded",
-            "Accept": "application/json",
-            "User-Agent": USER_AGENT,
-        }
-        try:
-            async with self._session.post(
-                OAUTH_URL,
-                data=payload,
-                headers=headers,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as resp:
-                body = await resp.text()
-                if resp.status != 200:
-                    raise SkylightAuthError(
-                        f"OAuth refresh failed ({resp.status}): {body[:200]}"
-                    )
-                data = _json.loads(body)
-        except (asyncio.TimeoutError, aiohttp.ClientError) as err:
-            # A network failure while refreshing is not an auth failure —
-            # surface it as an API error so callers' mapped catches see it.
-            raise SkylightAPIError(f"OAuth refresh failed: {err}") from err
-
-        new_access = data.get("access_token")
-        new_refresh = data.get("refresh_token", self._refresh_token)
-        if not new_access:
-            raise SkylightAuthError(f"OAuth refresh: no access_token in response: {data}")
-
-        self._access_token = new_access
-        self._refresh_token = new_refresh
-        _LOGGER.debug("Skylight tokens refreshed")
-
-        if self._token_update_cb is not None:
+    async def _refresh_access_token(self, stale_token: str | None = None) -> None:
+        async with self._refresh_lock:
+            if stale_token is not None and self._access_token != stale_token:
+                # A concurrent caller refreshed while we waited on the lock;
+                # the retry below sends the new token, so skip the re-refresh.
+                _LOGGER.debug("Skylight token already refreshed concurrently — reusing it")
+                return
+            payload = {
+                "grant_type": "refresh_token",
+                "refresh_token": self._refresh_token,
+                "client_id": CLIENT_ID,
+                "scope": "everything",
+                "skylight_api_client_device_fingerprint": self._device_fingerprint,
+                "skylight_api_client_device_platform": "web",
+                "skylight_api_client_device_name": "home-assistant",
+                "skylight_api_client_device_os_version": "10",
+                "skylight_api_client_device_app_version": "unknown",
+                "skylight_api_client_device_hardware": "3",
+                "source": "web",
+            }
+            headers = {
+                "Content-Type": "application/x-www-form-urlencoded",
+                "Accept": "application/json",
+                "User-Agent": USER_AGENT,
+            }
             try:
-                await self._token_update_cb(
-                    new_access, new_refresh, self._device_fingerprint
-                )
-            except Exception:  # noqa: BLE001
-                _LOGGER.exception("Token persistence callback failed")
+                async with self._session.post(
+                    OAUTH_URL,
+                    data=payload,
+                    headers=headers,
+                    timeout=aiohttp.ClientTimeout(total=15),
+                ) as resp:
+                    body = await resp.text()
+                    if resp.status != 200:
+                        raise SkylightAuthError(
+                            f"OAuth refresh failed ({resp.status}): {body[:200]}"
+                        )
+                    data = _json.loads(body)
+            except (asyncio.TimeoutError, aiohttp.ClientError) as err:
+                # A network failure while refreshing is not an auth failure —
+                # surface it as an API error so callers' mapped catches see it.
+                raise SkylightAPIError(f"OAuth refresh failed: {err}") from err
+
+            new_access = data.get("access_token")
+            new_refresh = data.get("refresh_token", self._refresh_token)
+            if not new_access:
+                raise SkylightAuthError(f"OAuth refresh: no access_token in response: {data}")
+
+            self._access_token = new_access
+            self._refresh_token = new_refresh
+            _LOGGER.debug("Skylight tokens refreshed")
+
+            if self._token_update_cb is not None:
+                try:
+                    await self._token_update_cb(
+                        new_access, new_refresh, self._device_fingerprint
+                    )
+                except Exception:  # noqa: BLE001
+                    _LOGGER.exception("Token persistence callback failed")
 
     # ── Endpoints ───────────────────────────────────────────────────────
 
