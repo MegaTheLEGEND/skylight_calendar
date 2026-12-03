@@ -172,16 +172,31 @@ def _to_skylight_fields(data: Mapping[str, Any]) -> dict:
     serves both create (all fields) and update (partial patch).
     """
     out: dict[str, Any] = {}
+    start = data.get("dtstart")
+    end = data.get("dtend")
+    if start is not None and end is not None:
+        # HA validates create/edit pairs at its service and websocket boundary
+        # (same type, consistent timezone, end after start), but these entity
+        # methods are also reachable without that layer, and Skylight accepts a
+        # zero-length or backwards event without complaint (an all-day event
+        # with end == start is stored as a single midnight). Apply the same
+        # rules skylight.create_event applies via _event_window.
+        if isinstance(start, datetime) != isinstance(end, datetime):
+            raise HomeAssistantError(
+                "Start and end must both be dates (all-day) or both be date and time."
+            )
+        if end <= start:
+            raise HomeAssistantError("The event has to end after it starts.")
     if "summary" in data:
         out["summary"] = data["summary"]
     if "description" in data:
         out["description"] = data["description"] or ""
     if "location" in data:
         out["location"] = data["location"] or ""
-    if (start := data.get("dtstart")) is not None:
+    if start is not None:
         out["starts_at"] = _wire_datetime(start)
         out["all_day"] = not isinstance(start, datetime)
-    if (end := data.get("dtend")) is not None:
+    if end is not None:
         out["ends_at"] = _wire_datetime(end)
     if rrule := data.get("rrule"):
         # Skylight stores recurrence as a list of iCal lines while HA hands over a
