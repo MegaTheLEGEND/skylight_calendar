@@ -67,6 +67,12 @@ from .password_login import (
 
 _LOGGER = logging.getLogger(__name__)
 
+def _flow_error_for(err: Exception) -> str:
+    """Map a Skylight failure onto a config-flow form error key."""
+    if isinstance(err, SkylightAuthError):
+        return "invalid_auth"
+    return "cannot_connect"
+
 CONF_CODE = "code"
 
 
@@ -247,8 +253,8 @@ class SkylightConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             _LOGGER.warning("OAuth code exchange failed: %s", err)
             errors["base"] = "code_rejected"
             return None
-        except SkylightAPIError:
-            _LOGGER.exception("Skylight OAuth token endpoint error")
+        except (SkylightAPIError, TimeoutError, aiohttp.ClientError) as err:
+            _LOGGER.warning("Skylight OAuth token endpoint error: %s", err)
             errors["base"] = "cannot_connect"
             return None
 
@@ -266,9 +272,9 @@ class SkylightConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
         try:
             self._frames = await api.get_frames()
-        except SkylightAPIError:
-            _LOGGER.exception("Failed to enumerate frames")
-            errors["base"] = "cannot_connect"
+        except (SkylightAPIError, SkylightAuthError) as err:
+            _LOGGER.warning("Failed to enumerate frames: %s", err)
+            errors["base"] = _flow_error_for(err)
             return None
 
         if not self._frames:
@@ -344,9 +350,9 @@ class SkylightConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
         try:
             frames = await api.get_frames()
-        except (SkylightAuthError, SkylightAPIError):
-            _LOGGER.exception("Failed to verify frame ownership during reauth")
-            return await self.async_step_user(errors={"base": "cannot_connect"})
+        except (SkylightAuthError, SkylightAPIError) as err:
+            _LOGGER.warning("Failed to verify frame ownership during reauth: %s", err)
+            return await self.async_step_user(errors={"base": _flow_error_for(err)})
         if frame_id not in {str(frame["id"]) for frame in frames}:
             _LOGGER.warning(
                 "Reauth account does not own frame %s; entry left unchanged", frame_id
