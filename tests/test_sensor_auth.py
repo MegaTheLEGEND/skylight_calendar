@@ -60,7 +60,7 @@ class SensorCoordinatorAuthTests(unittest.TestCase):
 
     def test_api_error_keeps_degraded_result(self):
         update = load_coord_update("coordinator.py", "SkylightSensorCoordinator")
-        rig, api = _rig(SkylightAPIError("503"))
+        rig, _ = _rig(SkylightAPIError("503"))
         rig._async_load_features = lambda: _noop_coro()
         result = asyncio.run(update(rig))
         # Degraded: the keys exist but carry no data, and nothing raised.

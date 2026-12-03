@@ -180,7 +180,7 @@ class NegativeCacheTests(unittest.TestCase):
 
 class PruneTests(unittest.TestCase):
     def test_expired_entries_are_pruned_on_poll(self):
-        coord, bind, scope = make_coord(SlowCountingAPI())
+        coord, _fetch, _scope = make_coord(SlowCountingAPI())
         old_key = ("2026-01-01", "2026-01-05")
         fresh_key = ("2027-03-01", "2027-03-10")
         now = __import__("time").monotonic()

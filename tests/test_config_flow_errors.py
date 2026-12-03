@@ -14,7 +14,6 @@ from __future__ import annotations
 import ast
 import unittest
 from pathlib import Path
-from types import SimpleNamespace as NS
 
 PKG = Path(__file__).resolve().parents[1] / "custom_components/skylight"
 SOURCE = PKG / "config_flow.py"

@@ -11,9 +11,9 @@ from __future__ import annotations
 
 import ast
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace as NS
-from typing import Callable
 
 PKG = Path(__file__).resolve().parents[1] / "custom_components/skylight"
 

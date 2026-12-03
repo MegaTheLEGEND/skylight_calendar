@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, timedelta
 import logging
 import time
+from datetime import date, timedelta
 
 from homeassistant.config_entries import ConfigEntryAuthFailed
 from homeassistant.core import HomeAssistant
@@ -136,11 +136,11 @@ class SkylightCalendarCoordinator(DataUpdateCoordinator):
             raw = await self.api.get_calendar_events(
                 self.frame_id, key[0], key[1], timezone=tz
             )
-        except SkylightAPIError as err:
+        except SkylightAPIError:
             # Auth failures are deliberately not cached: they clear the
             # moment the reauth flow finishes.
             self._extra_window_failures[key] = time.monotonic()
-            raise err
+            raise
         self._extra_window_failures.pop(key, None)
         self._extra_windows[key] = (time.monotonic(), raw)
         return raw
