@@ -21,6 +21,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .api import SkylightAPIError, SkylightAuthError
+from .errors import raise_write_error
 from .const import DOMAIN
 from .coordinator import SkylightCalendarCoordinator
 
@@ -323,8 +324,12 @@ class _SkylightCalendarBase(
                 rrule=fields.get("rrule"),
                 timezone=self._timezone(),
             )
-        except SkylightAPIError as err:
-            raise HomeAssistantError(f"Skylight rejected the new event: {err}") from err
+        except (SkylightAPIError, SkylightAuthError) as err:
+            raise_write_error(
+                err,
+                auth_action="creating the event",
+                api_message=f"Skylight rejected the new event: {err}",
+            )
         await self.coordinator.async_request_refresh()
 
     async def async_update_event(
@@ -343,10 +348,12 @@ class _SkylightCalendarBase(
             await self.coordinator.api.update_calendar_event(
                 self._frame_id, uid, attributes
             )
-        except SkylightAPIError as err:
-            raise HomeAssistantError(
-                f"Skylight rejected the event update: {err}"
-            ) from err
+        except (SkylightAPIError, SkylightAuthError) as err:
+            raise_write_error(
+                err,
+                auth_action="updating the event",
+                api_message=f"Skylight rejected the event update: {err}",
+            )
         await self.coordinator.async_request_refresh()
 
     async def async_delete_event(
@@ -358,8 +365,12 @@ class _SkylightCalendarBase(
         _reject_recurrence_range(recurrence_range)
         try:
             await self.coordinator.api.delete_calendar_event(self._frame_id, uid)
-        except SkylightAPIError as err:
-            raise HomeAssistantError(f"Skylight rejected the delete: {err}") from err
+        except (SkylightAPIError, SkylightAuthError) as err:
+            raise_write_error(
+                err,
+                auth_action="deleting the event",
+                api_message=f"Skylight rejected the delete: {err}",
+            )
         await self.coordinator.async_request_refresh()
 
 

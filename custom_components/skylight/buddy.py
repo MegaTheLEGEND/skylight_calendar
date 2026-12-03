@@ -13,7 +13,6 @@ from datetime import time as dt_time, timedelta
 import logging
 from typing import Any
 
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
@@ -23,6 +22,7 @@ from homeassistant.helpers.update_coordinator import (
 
 from .api import SkylightAPI, SkylightAPIError, SkylightAuthError
 from .const import DOMAIN, FRAME_SCAN_INTERVAL
+from .errors import raise_write_error
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -134,10 +134,12 @@ class SkylightBuddyEntity(CoordinatorEntity[SkylightBuddyCoordinator]):
             else:
                 resp = await api.patch_device(self._frame_id, self._device_id,
                                               {self._key: value})
-        except SkylightAPIError as err:
-            raise HomeAssistantError(
-                f"Skylight rejected {self._key}={value!r}: {err}"
-            ) from err
+        except (SkylightAPIError, SkylightAuthError) as err:
+            raise_write_error(
+                err,
+                auth_action=f"setting {self._key}",
+                api_message=f"Skylight rejected {self._key}={value!r}: {err}",
+            )
         # Apply the returned resource now; async_request_refresh is debounced
         # and would leave the old value showing for several seconds.
         fresh = ((resp or {}).get("data") or {}).get("attributes")

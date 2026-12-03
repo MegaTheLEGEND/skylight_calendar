@@ -17,6 +17,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace as NS
 
+from test_write_error_translation import load_raise_write_error
+
 SOURCE = Path(__file__).resolve().parents[1] / "custom_components/skylight/calendar.py"
 
 CST = timezone(timedelta(hours=-6))
@@ -27,6 +29,10 @@ class HomeAssistantError(Exception):
 
 
 class SkylightAPIError(Exception):
+    pass
+
+
+class SkylightAuthError(Exception):
     pass
 
 
@@ -42,7 +48,9 @@ def load_write_path():
     future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
     module = ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[]))
     scope = {"date": date, "datetime": datetime, "Mapping": dict, "Any": object,
-             "HomeAssistantError": HomeAssistantError, "SkylightAPIError": SkylightAPIError}
+             "HomeAssistantError": HomeAssistantError, "SkylightAPIError": SkylightAPIError,
+             "SkylightAuthError": SkylightAuthError,
+             "raise_write_error": load_raise_write_error(HomeAssistantError)}
     exec(compile(module, str(SOURCE), "exec"), scope)
     return scope
 

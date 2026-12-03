@@ -14,9 +14,10 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .api import SkylightAPI, SkylightAPIError
+from .api import SkylightAPI, SkylightAPIError, SkylightAuthError
 from .const import DOMAIN
 from .coordinator import SkylightFrameCoordinator
+from .errors import raise_write_error
 
 
 class SkylightDeviceEntity(CoordinatorEntity[SkylightFrameCoordinator]):
@@ -76,8 +77,10 @@ class SkylightDeviceEntity(CoordinatorEntity[SkylightFrameCoordinator]):
             )
         try:
             await self._api.patch_device(self._frame_id, device_id, {self._key: value})
-        except SkylightAPIError as err:
-            raise HomeAssistantError(
-                f"Skylight rejected {self._key}={value!r}: {err}"
-            ) from err
+        except (SkylightAPIError, SkylightAuthError) as err:
+            raise_write_error(
+                err,
+                auth_action=f"setting {self._key}",
+                api_message=f"Skylight rejected {self._key}={value!r}: {err}",
+            )
         await self.coordinator.async_request_refresh()

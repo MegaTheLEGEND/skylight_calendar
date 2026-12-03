@@ -142,6 +142,14 @@ class SkylightAPIError(Exception):
     """Raised on non-401 HTTP failures."""
 
 
+def auth_error_message(action: str) -> str:
+    """User-facing message for an auth failure while doing ``action``."""
+    return (
+        f"Skylight rejected the sign-in while {action}; "
+        "re-authenticate the Skylight integration."
+    )
+
+
 def _compact(**fields: Any) -> dict:
     """Drop ``None`` fields — used where the API rejects explicit nulls."""
     return {k: v for k, v in fields.items() if v is not None}
@@ -222,7 +230,7 @@ class SkylightAPI:
                 cacheable=cacheable,
                 _retry=_retry,
             )
-        except (asyncio.TimeoutError, aiohttp.ClientError) as err:
+        except (TimeoutError, aiohttp.ClientError) as err:
             raise SkylightAPIError(f"{method} {path} failed: {err}") from err
 
     async def _request_once(
@@ -366,7 +374,7 @@ class SkylightAPI:
                             f"OAuth refresh failed ({resp.status}): {body[:200]}"
                         )
                     data = _json.loads(body)
-            except (asyncio.TimeoutError, aiohttp.ClientError) as err:
+            except (TimeoutError, aiohttp.ClientError) as err:
                 # A network failure while refreshing is not an auth failure —
                 # surface it as an API error so callers' mapped catches see it.
                 raise SkylightAPIError(f"OAuth refresh failed: {err}") from err
@@ -1088,7 +1096,7 @@ class SkylightAPI:
                         f"S3 upload failed {resp.status}: {text[:200]}"
                     )
                 etag = (resp.headers.get("ETag") or "").strip('"')
-        except (asyncio.TimeoutError, aiohttp.ClientError) as err:
+        except (TimeoutError, aiohttp.ClientError) as err:
             raise SkylightAPIError(f"S3 upload failed: {err}") from err
 
         return await self.notify_media_upload(

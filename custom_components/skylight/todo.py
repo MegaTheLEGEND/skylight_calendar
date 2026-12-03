@@ -18,10 +18,11 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .api import SkylightAPI
+from .api import SkylightAPI, SkylightAPIError, SkylightAuthError
 from .chore_ids import split_chore_uid
 from .const import CHORE_COMPLETE_STATUSES, DOMAIN
 from .coordinator import SkylightListsCoordinator, SkylightSensorCoordinator
+from .errors import raise_write_error
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -182,7 +183,14 @@ class SkylightTodoList(CoordinatorEntity[SkylightListsCoordinator], TodoListEnti
         return items
 
     async def async_create_todo_item(self, item: TodoItem) -> None:
-        await self._api.add_list_item(self._frame_id, self.list_id, item.summary or "")
+        try:
+            await self._api.add_list_item(self._frame_id, self.list_id, item.summary or "")
+        except (SkylightAPIError, SkylightAuthError) as err:
+            raise_write_error(
+                err,
+                auth_action="adding the to-do item",
+                api_message=f"Skylight rejected the to-do item: {err}",
+            )
         await self.coordinator.async_request_refresh()
 
     async def async_update_todo_item(self, item: TodoItem) -> None:
@@ -192,14 +200,28 @@ class SkylightTodoList(CoordinatorEntity[SkylightListsCoordinator], TodoListEnti
         if item.status is not None:
             attrs["status"] = _list_item_status(item.status)
         if attrs and item.uid:
-            await self._api.update_list_item(
-                self._frame_id, self.list_id, item.uid, attrs
-            )
+            try:
+                await self._api.update_list_item(
+                    self._frame_id, self.list_id, item.uid, attrs
+                )
+            except (SkylightAPIError, SkylightAuthError) as err:
+                raise_write_error(
+                    err,
+                    auth_action="updating the to-do item",
+                    api_message=f"Skylight rejected the to-do item update: {err}",
+                )
             await self.coordinator.async_request_refresh()
 
     async def async_delete_todo_items(self, uids: list[str]) -> None:
-        for uid in uids:
-            await self._api.delete_list_item(self._frame_id, self.list_id, uid)
+        try:
+            for uid in uids:
+                await self._api.delete_list_item(self._frame_id, self.list_id, uid)
+        except (SkylightAPIError, SkylightAuthError) as err:
+            raise_write_error(
+                err,
+                auth_action="deleting the to-do item",
+                api_message=f"Skylight rejected the to-do item delete: {err}",
+            )
         await self.coordinator.async_request_refresh()
 
 
@@ -296,13 +318,20 @@ class SkylightMemberChoreTodo(
     async def async_create_todo_item(self, item: TodoItem) -> None:
         # Skylight's create route takes no status, so a new chore always starts
         # pending — completing it is a second call the user makes from the list.
-        await self._api.create_chores(
-            self._frame_id,
-            summary=item.summary or "Chore",
-            start=_chore_start(item.due),
-            category_ids=[self._category_id],
-            description=item.description,
-        )
+        try:
+            await self._api.create_chores(
+                self._frame_id,
+                summary=item.summary or "Chore",
+                start=_chore_start(item.due),
+                category_ids=[self._category_id],
+                description=item.description,
+            )
+        except (SkylightAPIError, SkylightAuthError) as err:
+            raise_write_error(
+                err,
+                auth_action="adding the chore",
+                api_message=f"Skylight rejected the new chore: {err}",
+            )
         await self.coordinator.async_request_refresh()
 
     def _chore_attributes(self, uid: str) -> dict:
@@ -326,7 +355,14 @@ class SkylightMemberChoreTodo(
         if item.description is not None:
             attributes["description"] = item.description
         if attributes:
-            await self._api.update_chore(self._frame_id, chore_id, attributes)
+            try:
+                await self._api.update_chore(self._frame_id, chore_id, attributes)
+            except (SkylightAPIError, SkylightAuthError) as err:
+                raise_write_error(
+                    err,
+                    auth_action="updating the chore",
+                    api_message=f"Skylight rejected the chore update: {err}",
+                )
 
         # Completion lives on its own sub-resource, so only touch it when the
         # tick actually changed: HA re-sends the whole item on any edit, and
@@ -342,24 +378,45 @@ class SkylightMemberChoreTodo(
                 if want_complete:
                     # The frame files completions by calendar day, so use HA's
                     # local date rather than UTC.
-                    await self._api.complete_chore(
-                        self._frame_id,
-                        chore_id,
-                        dt_util.now().date().isoformat(),
-                        instance_date,
-                        instance_time=instance_time,
-                    )
+                    try:
+                        await self._api.complete_chore(
+                            self._frame_id,
+                            chore_id,
+                            dt_util.now().date().isoformat(),
+                            instance_date,
+                            instance_time=instance_time,
+                        )
+                    except (SkylightAPIError, SkylightAuthError) as err:
+                        raise_write_error(
+                            err,
+                            auth_action="completing the chore",
+                            api_message=f"Skylight rejected the chore completion: {err}",
+                        )
                 else:
-                    await self._api.uncomplete_chore(
-                        self._frame_id,
-                        chore_id,
-                        instance_date,
-                        instance_time=instance_time,
-                    )
+                    try:
+                        await self._api.uncomplete_chore(
+                            self._frame_id,
+                            chore_id,
+                            instance_date,
+                            instance_time=instance_time,
+                        )
+                    except (SkylightAPIError, SkylightAuthError) as err:
+                        raise_write_error(
+                            err,
+                            auth_action="updating the chore",
+                            api_message=f"Skylight rejected the chore update: {err}",
+                        )
 
         await self.coordinator.async_request_refresh()
 
     async def async_delete_todo_items(self, uids: list[str]) -> None:
-        for uid in uids:
-            await self._api.delete_chore(self._frame_id, split_chore_uid(uid).series)
+        try:
+            for uid in uids:
+                await self._api.delete_chore(self._frame_id, split_chore_uid(uid).series)
+        except (SkylightAPIError, SkylightAuthError) as err:
+            raise_write_error(
+                err,
+                auth_action="deleting the chore",
+                api_message=f"Skylight rejected the chore delete: {err}",
+            )
         await self.coordinator.async_request_refresh()
