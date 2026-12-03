@@ -19,7 +19,8 @@ from homeassistant.helpers import config_validation as cv, device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 
-from .api import SkylightAPI, SkylightAPIError
+from .api import SkylightAPI, SkylightAPIError, SkylightAuthError
+from .errors import raise_write_error
 from .const import (
     CONF_ACCESS_TOKEN,
     CONF_CALENDAR_INTERVAL,
@@ -148,6 +149,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         "frame_coordinator": frame_coord,
         "photos_coordinator": photos_coord,
         "buddy_coordinator": buddy_coord,
+        # Setup-time entry data/options, compared by _async_reload_entry so a
+        # token-only update (see _persist_tokens) skips the full reload.
+        "_setup_snapshot": (dict(entry.data), dict(entry.options)),
     }
 
     device_registry = dr.async_get(hass)
@@ -167,8 +171,48 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     return True
 
 
+# Entry-data keys that rotate during normal operation; updating them must not
+# reload the entry (see _async_reload_entry).
+_TOKEN_KEYS = frozenset({CONF_ACCESS_TOKEN, CONF_REFRESH_TOKEN, CONF_DEVICE_FINGERPRINT})
+
+
+def _tokens_only_changed(
+    old_data: Mapping[str, Any],
+    new_data: Mapping[str, Any],
+    old_options: Mapping[str, Any],
+    new_options: Mapping[str, Any],
+) -> bool:
+    """Whether a config-entry update only rotated auth tokens.
+
+    The client already holds the new tokens in memory (and _persist_tokens
+    stores them through async_update_entry), so a reload would tear down every
+    platform for an hourly no-op — and strand in-flight requests while no
+    entries are loaded.
+    """
+
+    def without_tokens(data: Mapping[str, Any]) -> dict:
+        return {k: v for k, v in data.items() if k not in _TOKEN_KEYS}
+
+    return without_tokens(old_data) == without_tokens(new_data) and dict(old_options) == dict(
+        new_options
+    )
+
+
 async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Reload after the options flow saves."""
+    """Reload after the options flow saves — but not for token rotations.
+
+    _persist_tokens stores refreshed tokens through async_update_entry, which
+    fires this listener on every routine refresh (~hourly). Reloading there
+    tears down all platforms for a no-op; when only token keys moved, refresh
+    the snapshot and carry on with the already-updated client.
+    """
+    runtime = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    snapshot = runtime.get("_setup_snapshot") if runtime else None
+    if snapshot is not None and _tokens_only_changed(
+        snapshot[0], entry.data, snapshot[1], entry.options
+    ):
+        runtime["_setup_snapshot"] = (dict(entry.data), dict(entry.options))
+        return
     await hass.config_entries.async_reload(entry.entry_id)
 
 
@@ -886,10 +930,12 @@ def _make_write_handler(
         await _async_authorize_frame_write(hass, call, entry_data["frame_id"])
         try:
             await action(entry_data["api"], entry_data["frame_id"], call.data)
-        except SkylightAPIError as err:
-            raise HomeAssistantError(
-                f"Skylight rejected {DOMAIN}.{call.service}: {err}"
-            ) from err
+        except (SkylightAPIError, SkylightAuthError) as err:
+            raise_write_error(
+                err,
+                auth_action=f"calling skylight.{call.service}",
+                api_message=f"Skylight rejected {DOMAIN}.{call.service}: {err}",
+            )
         coordinator = entry_data.get(coordinator_key)
         if coordinator is not None:
             await coordinator.async_request_refresh()
@@ -948,8 +994,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 content_type=content_type,
                 caption=caption,
             )
-        except SkylightAPIError as err:
-            raise HomeAssistantError(f"Skylight upload failed: {err}") from err
+        except (SkylightAPIError, SkylightAuthError) as err:
+            raise_write_error(
+                err,
+                auth_action="uploading media",
+                api_message=f"Skylight upload failed: {err}",
+            )
 
         msg_ids = (result or {}).get("data", {}).get("message_ids", [])
         _LOGGER.info(
@@ -982,8 +1032,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
         await _async_authorize_frame_write(hass, call, entry_data["frame_id"])
         try:
             return await _get_events(entry_data["api"], entry_data["frame_id"], call.data)
-        except SkylightAPIError as err:
-            raise HomeAssistantError(f"Skylight rejected {DOMAIN}.get_events: {err}") from err
+        except (SkylightAPIError, SkylightAuthError) as err:
+            raise_write_error(
+                err,
+                auth_action="fetching events",
+                api_message=f"Skylight rejected {DOMAIN}.get_events: {err}",
+            )
 
     hass.services.async_register(
         DOMAIN, SERVICE_GET_EVENTS, _handle_get_events,

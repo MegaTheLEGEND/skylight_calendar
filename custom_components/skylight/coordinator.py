@@ -6,6 +6,7 @@ from datetime import date, timedelta
 import logging
 import time
 
+from homeassistant.config_entries import ConfigEntryAuthFailed
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
@@ -88,7 +89,7 @@ class SkylightCalendarCoordinator(DataUpdateCoordinator):
                 self.frame_id, date_min, date_max, timezone=tz
             )
         except SkylightAuthError as err:
-            raise UpdateFailed(f"Auth failed: {err}") from err
+            raise ConfigEntryAuthFailed(f"Auth failed: {err}") from err
         except SkylightAPIError as err:
             raise UpdateFailed(str(err)) from err
         # Record the window only after a successful fetch, so a failed poll
@@ -157,7 +158,7 @@ class SkylightListsCoordinator(DataUpdateCoordinator):
         try:
             lists_resp = await self.api.get_lists(self.frame_id)
         except SkylightAuthError as err:
-            raise UpdateFailed(f"Auth failed: {err}") from err
+            raise ConfigEntryAuthFailed(f"Auth failed: {err}") from err
         except SkylightAPIError as err:
             raise UpdateFailed(str(err)) from err
 
@@ -331,7 +332,7 @@ class SkylightFrameCoordinator(DataUpdateCoordinator):
         try:
             devices = await self.api.get_devices(self.frame_id)
         except SkylightAuthError as err:
-            raise UpdateFailed(f"Auth failed: {err}") from err
+            raise ConfigEntryAuthFailed(f"Auth failed: {err}") from err
         except SkylightAPIError as err:
             raise UpdateFailed(str(err)) from err
 
@@ -371,7 +372,7 @@ class SkylightPhotosCoordinator(DataUpdateCoordinator):
         try:
             resp = await self.api.get_messages(self.frame_id)
         except SkylightAuthError as err:
-            raise UpdateFailed(f"Auth failed: {err}") from err
+            raise ConfigEntryAuthFailed(f"Auth failed: {err}") from err
         except SkylightAPIError as err:
             # Photos are non-critical — don't kill the whole entry over this.
             _LOGGER.debug("photos fetch failed: %s", err)
