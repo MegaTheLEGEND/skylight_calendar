@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, timedelta
 import logging
+import time
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -40,6 +41,42 @@ class SkylightCalendarCoordinator(DataUpdateCoordinator):
         )
         self.api = api
         self.frame_id = frame_id
+        self._window: tuple[date, date] | None = None
+        # Ranges fetched on demand for calendar views outside the poll window:
+        # (date_min, date_max) -> (fetched_at, raw response). Short-lived, so a
+        # view left open past the poll interval refetches instead of going stale.
+        self._extra_windows: dict[tuple[str, str], tuple[float, dict]] = {}
+
+    @property
+    def poll_window(self) -> tuple[date, date] | None:
+        """The date range the last successful poll actually covered."""
+        return self._window
+
+    def covers(self, start: date, end: date) -> bool:
+        """Whether the poll window already covers ``[start, end]``."""
+        return self._window is not None and start >= self._window[0] and end <= self._window[1]
+
+    async def async_fetch_events(self, start: date, end: date) -> dict:
+        """Raw events for ``[start, end]``, fetched live beyond the poll window.
+
+        Raises ``SkylightAuthError`` / ``SkylightAPIError``; the caller decides
+        whether to degrade. The same range asked for inside one poll interval
+        (the per-source calendars all request a view together) is served from a
+        short-lived cache rather than re-fetched.
+        """
+        key = (start.isoformat(), end.isoformat())
+        ttl = (
+            self.update_interval or timedelta(seconds=CALENDAR_SCAN_INTERVAL)
+        ).total_seconds()
+        cached = self._extra_windows.get(key)
+        if cached is not None and time.monotonic() - cached[0] < ttl:
+            return cached[1]
+        tz = getattr(self.hass.config, "time_zone", "UTC") or "UTC"
+        raw = await self.api.get_calendar_events(
+            self.frame_id, key[0], key[1], timezone=tz
+        )
+        self._extra_windows[key] = (time.monotonic(), raw)
+        return raw
 
     async def _async_update_data(self) -> dict:
         today = dt_util.now().date()
@@ -54,6 +91,9 @@ class SkylightCalendarCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(f"Auth failed: {err}") from err
         except SkylightAPIError as err:
             raise UpdateFailed(str(err)) from err
+        # Record the window only after a successful fetch, so a failed poll
+        # never lets a later view assume data it does not have is cached.
+        self._window = (today - timedelta(days=14), today + timedelta(days=60))
 
         # Best-effort source_calendars fetch (used to split into per-calendar entities).
         source_calendars: list[dict] = []

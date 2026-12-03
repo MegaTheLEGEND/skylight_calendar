@@ -126,7 +126,7 @@ If Skylight changes its sign-in page and direct sign-in stops working, setup swi
 
 | Option | Default | Covers |
 |---|---|---|
-| Calendar | 300 | Calendar events and connected calendars |
+| Calendar | 300 | Calendar events (14 days back to 60 days ahead; other dates are fetched when viewed) and connected calendars |
 | Lists | 120 | Shopping and to-do lists |
 | Chores, meals and rewards | 300 | Chores, meal plans, star totals, Task Box |
 | Frame settings | 600 | Brightness, sleep schedule, other device settings |
@@ -140,7 +140,7 @@ Saving reloads the integration. Frame settings and connected-calendar lists are 
 
 | HA platform | Entities | Notes |
 |---|---|---|
-| `calendar` | One combined calendar, plus one per Skylight source calendar | Covers 14 days back to 60 days ahead. `calendar.get_events` works. Create events on the combined calendar; edit and delete them on any writable source calendar. |
+| `calendar` | One combined calendar, plus one per Skylight source calendar | Polls 14 days back to 60 days ahead; a calendar view outside that range is fetched from Skylight when you open it (and falls back to the polled events if that fetch fails). `calendar.get_events` works. Create events on the combined calendar; edit and delete them on any writable source calendar. |
 | `todo` | One per Skylight list (Grocery, To-Do, custom lists), plus one chore list per family member | Add, rename, complete and delete. A chore added to a person's list is assigned to them, and its due date sets the chore's day. |
 | `sensor` | See [Sensors](#sensors) | Full details are in each sensor's attributes, for dashboards and automations. |
 | `switch` | Sleep mode, night light, show captions, show heart, blur effect, start sound, side by side | Changes the frame directly. |
@@ -590,7 +590,7 @@ data:
 | "Wrong email or password" | Check that the same email and password sign you in to the Skylight app. If you've forgotten the password, reset it from Skylight's sign-in page. |
 | Setup shows a link and asks for a code | Signing in directly didn't work (Skylight may have changed its page). Follow the steps on screen, and please [open an issue](https://github.com/MegaTheLEGEND/skylight_calendar/issues) with the warning from **Settings → System → Logs**. |
 | Browser sign-in keeps returning to the sign-in page | Try another browser or a private window, or clear cookies for `ourskylight.com`. |
-| Calendar shows no events | Events must fall between 14 days ago and 60 days ahead. |
+| Calendar shows no events | Events are polled 14 days back to 60 days ahead; other dates are fetched when you view them. If that fetch fails (Skylight unreachable), only the polled range is shown and the log says `showing the polled window only`. |
 | A new list doesn't appear | Wait for the next lists poll (2 minutes by default) or reload the integration. |
 | No star sensor or to-do list for someone | They need a full family member profile on the frame, not only a calendar. |
 | Task Box sensor shows 0 | It only counts reusable chore templates. If you don't use the Task Box, that's expected. |
