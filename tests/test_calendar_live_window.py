@@ -76,7 +76,8 @@ def load():
     for cls in coord_tree.body:
         if isinstance(cls, ast.ClassDef) and cls.name == "SkylightCalendarCoordinator":
             nodes += [m for m in cls.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
-                      and m.name in {"poll_window", "covers", "async_fetch_events", "_async_update_data"}]
+                      and m.name in {"poll_window", "covers", "async_fetch_events", "_async_update_data",
+                      "_prune_extra_windows", "_async_fetch_events_uncached"}]
     future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
     module = ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[]))
     scope = {
@@ -85,6 +86,7 @@ def load():
         "HomeAssistantError": HomeAssistantError, "SkylightAuthError": SkylightAuthError,
         "SkylightAPIError": SkylightAPIError, "UpdateFailed": UpdateFailed, "CALENDAR_SCAN_INTERVAL": 300,
         "_LOGGER": logging.getLogger("offline"),
+        "asyncio": asyncio,
         "dt_util": NS(parse_datetime=_parse_datetime, start_of_local_day=_start_of_local_day,
                       now=lambda: datetime(2030, 10, 11, 12, 0)),
     }
@@ -129,8 +131,10 @@ class Rig:
         coord.update_interval = timedelta(seconds=300)
         coord.hass = NS(config=NS(time_zone="America/Chicago"))
         coord._window, coord._extra_windows = window, {}
+        coord._extra_window_failures, coord._inflight = {}, {}
         _FakeCoordinator.poll_window = self.scope["poll_window"]  # already a property object
-        for name in ("covers", "async_fetch_events", "_async_update_data"):
+        for name in ("covers", "async_fetch_events", "_async_update_data", "_prune_extra_windows",
+                        "_async_fetch_events_uncached"):
             setattr(_FakeCoordinator, name, self.scope[name])
 
         async def refresh():

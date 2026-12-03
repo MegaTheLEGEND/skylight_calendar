@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date, timedelta
 import logging
 import time
@@ -22,6 +23,10 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# How long a calendar range whose live fetch just failed is not retried,
+# so an outage degrades once instead of once per open view per poll.
+_FETCH_FAILURE_TTL = 60.0
 
 
 class SkylightCalendarCoordinator(DataUpdateCoordinator):
@@ -47,6 +52,12 @@ class SkylightCalendarCoordinator(DataUpdateCoordinator):
         # (date_min, date_max) -> (fetched_at, raw response). Short-lived, so a
         # view left open past the poll interval refetches instead of going stale.
         self._extra_windows: dict[tuple[str, str], tuple[float, dict]] = {}
+        # key -> monotonic time of the last failed live fetch for that range
+        # (negative cache: an outage degrades once per TTL, not per view).
+        self._extra_window_failures: dict[tuple[str, str], float] = {}
+        # key -> in-flight fetch task, so concurrent views of the same range
+        # share one API call instead of stampeding it.
+        self._inflight: dict[tuple[str, str], asyncio.Task] = {}
 
     @property
     def poll_window(self) -> tuple[date, date] | None:
@@ -57,25 +68,80 @@ class SkylightCalendarCoordinator(DataUpdateCoordinator):
         """Whether the poll window already covers ``[start, end]``."""
         return self._window is not None and start >= self._window[0] and end <= self._window[1]
 
+    def _prune_extra_windows(self) -> None:
+        """Drop expired live-window caches and stale failure markers.
+
+        Both dicts would otherwise grow for the life of the entry: ranges
+        shift daily even for the same dashboard view, so keys accumulate.
+        Called on every successful poll.
+        """
+        ttl = (
+            self.update_interval or timedelta(seconds=CALENDAR_SCAN_INTERVAL)
+        ).total_seconds()
+        now = time.monotonic()
+        for key in [
+            key
+            for key, (fetched_at, _) in self._extra_windows.items()
+            if now - fetched_at >= ttl
+        ]:
+            self._extra_windows.pop(key, None)
+        for key in [
+            key
+            for key, failed_at in self._extra_window_failures.items()
+            if now - failed_at >= _FETCH_FAILURE_TTL
+        ]:
+            self._extra_window_failures.pop(key, None)
+
     async def async_fetch_events(self, start: date, end: date) -> dict:
         """Raw events for ``[start, end]``, fetched live beyond the poll window.
 
         Raises ``SkylightAuthError`` / ``SkylightAPIError``; the caller decides
-        whether to degrade. The same range asked for inside one poll interval
-        (the per-source calendars all request a view together) is served from a
-        short-lived cache rather than re-fetched.
+        whether to degrade. Three guards keep an awkward dashboard from
+        hammering the API: a short-lived cache per range (a view left open
+        refetches after one poll interval instead of going stale), a
+        negative cache so a range whose fetch just failed is not re-hit on
+        every render during an outage, and single-flight so concurrent views
+        of the same range share one API call.
         """
         key = (start.isoformat(), end.isoformat())
         ttl = (
             self.update_interval or timedelta(seconds=CALENDAR_SCAN_INTERVAL)
         ).total_seconds()
+        now = time.monotonic()
         cached = self._extra_windows.get(key)
-        if cached is not None and time.monotonic() - cached[0] < ttl:
-            return cached[1]
+        if cached is not None:
+            fetched_at, payload = cached
+            if now - fetched_at < ttl:
+                return payload
+            # Expired: prune on touch so the dict cannot grow without bound.
+            self._extra_windows.pop(key, None)
+        failed_at = self._extra_window_failures.get(key)
+        if failed_at is not None and now - failed_at < _FETCH_FAILURE_TTL:
+            raise SkylightAPIError(f"fetch for {key[0]}..{key[1]} recently failed")
+        inflight = self._inflight.get(key)
+        if inflight is not None:
+            return await asyncio.shield(inflight)
+        task = asyncio.create_task(self._async_fetch_events_uncached(key, start, end))
+        self._inflight[key] = task
+        try:
+            return await task
+        finally:
+            self._inflight.pop(key, None)
+
+    async def _async_fetch_events_uncached(
+        self, key: tuple[str, str], start: date, end: date
+    ) -> dict:
         tz = getattr(self.hass.config, "time_zone", "UTC") or "UTC"
-        raw = await self.api.get_calendar_events(
-            self.frame_id, key[0], key[1], timezone=tz
-        )
+        try:
+            raw = await self.api.get_calendar_events(
+                self.frame_id, key[0], key[1], timezone=tz
+            )
+        except SkylightAPIError as err:
+            # Auth failures are deliberately not cached: they clear the
+            # moment the reauth flow finishes.
+            self._extra_window_failures[key] = time.monotonic()
+            raise err
+        self._extra_window_failures.pop(key, None)
         self._extra_windows[key] = (time.monotonic(), raw)
         return raw
 
@@ -95,6 +161,7 @@ class SkylightCalendarCoordinator(DataUpdateCoordinator):
         # Record the window only after a successful fetch, so a failed poll
         # never lets a later view assume data it does not have is cached.
         self._window = (today - timedelta(days=14), today + timedelta(days=60))
+        self._prune_extra_windows()
 
         # Best-effort source_calendars fetch (used to split into per-calendar entities).
         source_calendars: list[dict] = []
