@@ -29,6 +29,10 @@ TokenUpdateCallback = Callable[[str, str, str | None], Awaitable[None]]
 # shorten it instead of waiting out the real 20 s.
 _REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=20)
 
+# Media uploads push the largest payloads through a presigned S3 PUT; give
+# them their own (more generous) ceiling instead of the session default.
+_UPLOAD_TIMEOUT = aiohttp.ClientTimeout(total=300)
+
 
 def _sigv4_sign(
     method: str,
@@ -1088,7 +1092,7 @@ class SkylightAPI:
 
         try:
             async with self._session.put(
-                s3_url, data=file_data, headers=put_headers
+                s3_url, data=file_data, headers=put_headers, timeout=_UPLOAD_TIMEOUT
             ) as resp:
                 if resp.status not in (200, 204):
                     text = await resp.text()
