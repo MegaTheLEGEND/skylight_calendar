@@ -263,11 +263,15 @@ class SkylightSensorCoordinator(DataUpdateCoordinator):
                 result["chores"] = await self.api.get_chores(
                     self.frame_id, today.isoformat(), week_end
                 )
-            except (SkylightAuthError, SkylightAPIError) as err:
+            except SkylightAuthError as err:
+                raise ConfigEntryAuthFailed(f"Auth failed: {err}") from err
+            except SkylightAPIError as err:
                 _LOGGER.debug("chores fetch failed: %s", err)
             try:
                 result["task_box"] = await self.api.get_task_box(self.frame_id)
-            except (SkylightAuthError, SkylightAPIError) as err:
+            except SkylightAuthError as err:
+                raise ConfigEntryAuthFailed(f"Auth failed: {err}") from err
+            except SkylightAPIError as err:
                 _LOGGER.debug("task_box fetch failed: %s", err)
         if self._enabled("meal_planning"):
             try:
@@ -278,18 +282,24 @@ class SkylightSensorCoordinator(DataUpdateCoordinator):
                 # Preserve JSON:API `included` payload for recipe / category label lookup.
                 if isinstance(meals, dict):
                     result["meals_included"] = meals.get("included", []) or []
-            except (SkylightAuthError, SkylightAPIError) as err:
+            except SkylightAuthError as err:
+                raise ConfigEntryAuthFailed(f"Auth failed: {err}") from err
+            except SkylightAPIError as err:
                 _LOGGER.debug("meals fetch failed: %s", err)
         if self._enabled("rewards"):
             try:
                 result["reward_points"] = await self.api.get_reward_points(self.frame_id)
-            except (SkylightAuthError, SkylightAPIError) as err:
+            except SkylightAuthError as err:
+                raise ConfigEntryAuthFailed(f"Auth failed: {err}") from err
+            except SkylightAPIError as err:
                 _LOGGER.debug("reward_points fetch failed: %s", err)
         # Categories are not feature-gated: they name the family members every
         # other platform keys off.
         try:
             result["categories"] = await self.api.get_categories(self.frame_id)
-        except (SkylightAuthError, SkylightAPIError) as err:
+        except SkylightAuthError as err:
+            raise ConfigEntryAuthFailed(f"Auth failed: {err}") from err
+        except SkylightAPIError as err:
             _LOGGER.debug("categories fetch failed: %s", err)
         return result
 
