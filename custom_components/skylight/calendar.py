@@ -116,7 +116,7 @@ def _parse_events(
 ) -> list[CalendarEvent]:
     """Parse Skylight event feed → CalendarEvent list, optionally filtered by source calendar."""
     events: list[CalendarEvent] = []
-    for ev in raw_events.get("data", []):
+    for ev in raw_events.get("data") or []:
         attrs = ev.get("attributes", {})
         if source_id is not None:
             rels = ev.get("relationships", {}) or {}
