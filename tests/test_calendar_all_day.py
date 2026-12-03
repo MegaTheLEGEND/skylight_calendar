@@ -166,7 +166,8 @@ class RangeTests(unittest.TestCase):
         self.scope = load_calendar_nodes()
 
     def entity(self, events):
-        return NS(_all_events=lambda: events)
+        # Views inside the poll window take the cached path; see test_calendar_live_window.
+        return NS(_all_events=lambda: events, coordinator=NS(covers=lambda start, end: True))
 
     def test_get_events_includes_all_day_events(self):
         ev = CalendarEvent(start=date(2030, 10, 11), end=date(2030, 10, 12), summary="all day")

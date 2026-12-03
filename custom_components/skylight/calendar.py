@@ -20,7 +20,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .api import SkylightAPIError
+from .api import SkylightAPIError, SkylightAuthError
 from .const import DOMAIN
 from .coordinator import SkylightCalendarCoordinator
 
@@ -172,16 +172,31 @@ def _to_skylight_fields(data: Mapping[str, Any]) -> dict:
     serves both create (all fields) and update (partial patch).
     """
     out: dict[str, Any] = {}
+    start = data.get("dtstart")
+    end = data.get("dtend")
+    if start is not None and end is not None:
+        # HA validates create/edit pairs at its service and websocket boundary
+        # (same type, consistent timezone, end after start), but these entity
+        # methods are also reachable without that layer, and Skylight accepts a
+        # zero-length or backwards event without complaint (an all-day event
+        # with end == start is stored as a single midnight). Apply the same
+        # rules skylight.create_event applies via _event_window.
+        if isinstance(start, datetime) != isinstance(end, datetime):
+            raise HomeAssistantError(
+                "Start and end must both be dates (all-day) or both be date and time."
+            )
+        if end <= start:
+            raise HomeAssistantError("The event has to end after it starts.")
     if "summary" in data:
         out["summary"] = data["summary"]
     if "description" in data:
         out["description"] = data["description"] or ""
     if "location" in data:
         out["location"] = data["location"] or ""
-    if (start := data.get("dtstart")) is not None:
+    if start is not None:
         out["starts_at"] = _wire_datetime(start)
         out["all_day"] = not isinstance(start, datetime)
-    if (end := data.get("dtend")) is not None:
+    if end is not None:
         out["ends_at"] = _wire_datetime(end)
     if rrule := data.get("rrule"):
         # Skylight stores recurrence as a list of iCal lines while HA hands over a
@@ -237,13 +252,53 @@ class _SkylightCalendarBase(
         start_date: datetime,
         end_date: datetime,
     ) -> list[CalendarEvent]:
+        events = self._all_events()
+        if not self.coordinator.covers(start_date.date(), end_date.date()):
+            events = await self._with_live_events(events, start_date, end_date)
         # Strict overlap, with all-day events compared as local midnights, so a
         # bare-date event never hits a date/datetime comparison error.
         return [
             ev
-            for ev in self._all_events()
+            for ev in events
             if _as_datetime(ev.start) < end_date and _as_datetime(ev.end) > start_date
         ]
+
+    async def _with_live_events(
+        self, cached: list[CalendarEvent], start_date: datetime, end_date: datetime
+    ) -> list[CalendarEvent]:
+        """Add events fetched live for a view the poll window doesn't cover.
+
+        A calendar view outside the polled range is allowed to be incomplete,
+        never to fail: an API error degrades to the polled events with a log
+        line. An authentication failure is not degraded - it is raised for the
+        caller and a refresh is requested so the next poll reports it too.
+        """
+        try:
+            raw = await self.coordinator.async_fetch_events(
+                start_date.date(), end_date.date()
+            )
+        except SkylightAuthError as err:
+            self.hass.async_create_task(self.coordinator.async_request_refresh())
+            raise HomeAssistantError(
+                "Skylight rejected the sign-in while fetching events; "
+                "re-authenticate the Skylight integration."
+            ) from err
+        except SkylightAPIError as err:
+            _LOGGER.warning(
+                "Could not fetch %s to %s from Skylight (%s); showing the polled window only",
+                start_date.date(),
+                end_date.date(),
+                err,
+            )
+            return cached
+        seen = {ev.uid for ev in cached if ev.uid is not None}
+        merged = list(cached)
+        for ev in _parse_events(raw, self._source_filter(), self._source_key()):
+            if ev.uid is None or ev.uid not in seen:
+                if ev.uid is not None:
+                    seen.add(ev.uid)
+                merged.append(ev)
+        return merged
 
     # ── Writes ──────────────────────────────────────────────────────────
 
