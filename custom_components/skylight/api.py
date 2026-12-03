@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 import json as _json
 import logging
@@ -23,6 +24,10 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 TokenUpdateCallback = Callable[[str, str, str | None], Awaitable[None]]
+
+# One shared timeout for API calls. Module-level so the offline HTTP tests can
+# shorten it instead of waiting out the real 20 s.
+_REQUEST_TIMEOUT = aiohttp.ClientTimeout(total=20)
 
 
 def _sigv4_sign(
@@ -196,6 +201,36 @@ class SkylightAPI:
         cacheable: bool = False,
         _retry: bool = True,
     ) -> Any:
+        """One API call, with transport failures mapped to SkylightAPIError.
+
+        aiohttp raises TimeoutError/ClientError subtypes that no caller's
+        mapped catch — and not the calendar read path's degrade clause — knew
+        about, so an outage or a stall used to surface raw tracebacks. Wrap at
+        the boundary once; the 401-retry re-enters through here and is covered
+        too.
+        """
+        try:
+            return await self._request_once(
+                method,
+                path,
+                params=params,
+                json_body=json_body,
+                cacheable=cacheable,
+                _retry=_retry,
+            )
+        except (asyncio.TimeoutError, aiohttp.ClientError) as err:
+            raise SkylightAPIError(f"{method} {path} failed: {err}") from err
+
+    async def _request_once(
+        self,
+        method: str,
+        path: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json_body: Any | None = None,
+        cacheable: bool = False,
+        _retry: bool = True,
+    ) -> Any:
         url = URL(f"{BASE_URL}{path}")
         headers = {
             "Accept": "application/json",
@@ -230,7 +265,7 @@ class SkylightAPI:
             headers=headers,
             params=clean_params,
             json=json_body,
-            timeout=aiohttp.ClientTimeout(total=20),
+            timeout=_REQUEST_TIMEOUT,
         ) as resp:
             if resp.status == 304 and cache_key is not None:
                 cached = self._etags.get(cache_key)
@@ -304,18 +339,23 @@ class SkylightAPI:
             "Accept": "application/json",
             "User-Agent": USER_AGENT,
         }
-        async with self._session.post(
-            OAUTH_URL,
-            data=payload,
-            headers=headers,
-            timeout=aiohttp.ClientTimeout(total=15),
-        ) as resp:
-            body = await resp.text()
-            if resp.status != 200:
-                raise SkylightAuthError(
-                    f"OAuth refresh failed ({resp.status}): {body[:200]}"
-                )
-            data = _json.loads(body)
+        try:
+            async with self._session.post(
+                OAUTH_URL,
+                data=payload,
+                headers=headers,
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as resp:
+                body = await resp.text()
+                if resp.status != 200:
+                    raise SkylightAuthError(
+                        f"OAuth refresh failed ({resp.status}): {body[:200]}"
+                    )
+                data = _json.loads(body)
+        except (asyncio.TimeoutError, aiohttp.ClientError) as err:
+            # A network failure while refreshing is not an auth failure —
+            # surface it as an API error so callers' mapped catches see it.
+            raise SkylightAPIError(f"OAuth refresh failed: {err}") from err
 
         new_access = data.get("access_token")
         new_refresh = data.get("refresh_token", self._refresh_token)
@@ -1024,15 +1064,18 @@ class SkylightAPI:
         )
         put_headers["Content-Length"] = str(len(file_data))
 
-        async with self._session.put(
-            s3_url, data=file_data, headers=put_headers
-        ) as resp:
-            if resp.status not in (200, 204):
-                text = await resp.text()
-                raise SkylightAPIError(
-                    f"S3 upload failed {resp.status}: {text[:200]}"
-                )
-            etag = (resp.headers.get("ETag") or "").strip('"')
+        try:
+            async with self._session.put(
+                s3_url, data=file_data, headers=put_headers
+            ) as resp:
+                if resp.status not in (200, 204):
+                    text = await resp.text()
+                    raise SkylightAPIError(
+                        f"S3 upload failed {resp.status}: {text[:200]}"
+                    )
+                etag = (resp.headers.get("ETag") or "").strip('"')
+        except (asyncio.TimeoutError, aiohttp.ClientError) as err:
+            raise SkylightAPIError(f"S3 upload failed: {err}") from err
 
         return await self.notify_media_upload(
             frame_ids=frame_ids,
