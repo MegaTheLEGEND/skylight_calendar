@@ -61,12 +61,15 @@ class SkylightBuddyCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(str(err)) from err
 
 
-def add_new_entities(coordinator: SkylightBuddyCoordinator,
-                     async_add_entities, factory: Callable[[str, str | None], list]) -> None:
+def add_new_entities(entry, coordinator: SkylightBuddyCoordinator,
+                    async_add_entities, factory: Callable[[str, str | None], list]) -> None:
     """Add entities for Buddies/alarms as they appear.
 
     ``factory(device_id, alarm_id)`` is called once per device with
     ``alarm_id=None`` and once per alarm; it returns the entities to add.
+    The update listener is registered through ``entry.async_on_unload`` so
+    it cannot outlive the entry (the old registration leaked: the callback
+    kept firing on buddy polls after every unload/reload).
     """
     seen: set[tuple[str, str | None]] = set()
 
@@ -81,7 +84,7 @@ def add_new_entities(coordinator: SkylightBuddyCoordinator,
             async_add_entities(new)
 
     _check()
-    coordinator.async_add_listener(_check)
+    entry.async_on_unload(coordinator.async_add_listener(_check))
 
 
 class SkylightBuddyEntity(CoordinatorEntity[SkylightBuddyCoordinator]):

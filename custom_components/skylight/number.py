@@ -93,7 +93,7 @@ async def async_setup_entry(
         return [SkylightBuddyNumber(buddy, data["frame_id"], device_id, d)
                 for d in buddy_numbers]
 
-    add_new_entities(buddy, async_add_entities, _buddy_entities)
+    add_new_entities(entry, buddy, async_add_entities, _buddy_entities)
 
 
 class SkylightDeviceNumber(SkylightDeviceEntity, NumberEntity):

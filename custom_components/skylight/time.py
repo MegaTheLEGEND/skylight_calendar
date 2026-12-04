@@ -53,6 +53,7 @@ async def async_setup_entry(
 
     buddy = data["buddy_coordinator"]
     add_new_entities(
+        entry,
         buddy,
         async_add_entities,
         lambda did, aid: [SkylightAlarmTime(buddy, data["frame_id"], did, aid)]

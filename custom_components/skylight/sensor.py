@@ -291,6 +291,15 @@ def _status_breakdown(items: list[dict]) -> dict[str, int]:
     return out
 
 
+def _pick(*values):
+    """First non-None value. A legitimate 0 (e.g. a zero star balance) must
+    not fall through an ``or`` chain to the next fallback."""
+    for value in values:
+        if value is not None:
+            return value
+    return None
+
+
 class _SkylightBaseSensor(CoordinatorEntity[SkylightSensorCoordinator], SensorEntity):
     _attr_has_entity_name = True
 
@@ -566,14 +575,14 @@ class SkylightRewardPointsSensor(_SkylightBaseSensor):
             if not isinstance(entry, dict):
                 continue
             if str(entry.get("category_id")) == str(self._category_id):
-                return entry.get("current_point_balance") or entry.get("balance")
+                return _pick(entry.get("current_point_balance"), entry.get("balance"))
             attrs = entry.get("attributes", {})
             rel = (entry.get("relationships", {}) or {}).get("category", {}) or {}
             data = rel.get("data") or {}
             if str(data.get("id")) == str(self._category_id):
-                return (
-                    attrs.get("current_point_balance")
-                    or attrs.get("balance")
-                    or attrs.get("points")
+                return _pick(
+                    attrs.get("current_point_balance"),
+                    attrs.get("balance"),
+                    attrs.get("points"),
                 )
         return None

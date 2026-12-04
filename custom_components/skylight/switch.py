@@ -99,7 +99,7 @@ async def async_setup_entry(
             return [SkylightAlarmSwitch(buddy, data["frame_id"], device_id, alarm_id)]
         return [SkylightBuddySwitch(buddy, data["frame_id"], device_id, "nightlight")]
 
-    add_new_entities(buddy, async_add_entities, _buddy_entities)
+    add_new_entities(entry, buddy, async_add_entities, _buddy_entities)
 
 
 class SkylightDeviceSwitch(SkylightDeviceEntity, SwitchEntity):

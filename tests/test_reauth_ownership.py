@@ -34,8 +34,11 @@ def load_finish_reauth(frames, error=None):
         for cls in tree.body if isinstance(cls, ast.ClassDef) and cls.name == "SkylightConfigFlow"
         for item in cls.body if isinstance(item, ast.AsyncFunctionDef) and item.name == "_finish_reauth"
     )
+    helper = next(
+        n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_flow_error_for"
+    )
     future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
-    module = ast.fix_missing_locations(ast.Module(body=[future, node], type_ignores=[]))
+    module = ast.fix_missing_locations(ast.Module(body=[future, helper, node], type_ignores=[]))
 
     built = []
 
@@ -112,13 +115,20 @@ class ReauthOwnershipTests(unittest.TestCase):
         self.assertEqual(self.log, [])
 
     def test_lookup_failure_shows_cannot_connect_and_keeps_entry(self):
-        for err in (SkylightAPIError("503"), SkylightAuthError("401")):
-            with self.subTest(error=type(err).__name__):
-                finish, _ = load_finish_reauth([], error=err)
-                result = asyncio.run(finish(self.flow))
-                self.assertEqual(result, "FORM")
-                self.assertEqual(self.forms[-1], {"base": "cannot_connect"})
-                self.assertEqual(self.log, [])
+        finish, _ = load_finish_reauth([], error=SkylightAPIError("503"))
+        result = asyncio.run(finish(self.flow))
+        self.assertEqual(result, "FORM")
+        self.assertEqual(self.forms[-1], {"base": "cannot_connect"})
+        self.assertEqual(self.log, [])
+
+    def test_lookup_auth_failure_shows_invalid_auth(self):
+        # An auth failure during the ownership check means the freshly
+        # exchanged tokens are bad: point the user at re-entering them.
+        finish, _ = load_finish_reauth([], error=SkylightAuthError("401"))
+        result = asyncio.run(finish(self.flow))
+        self.assertEqual(result, "FORM")
+        self.assertEqual(self.forms[-1], {"base": "invalid_auth"})
+        self.assertEqual(self.log, [])
 
     def test_unknown_email_keeps_the_old_one(self):
         finish, _ = load_finish_reauth([{"id": "f1"}])
