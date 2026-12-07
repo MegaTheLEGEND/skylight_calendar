@@ -23,7 +23,7 @@ class ServiceMetadataTests(unittest.TestCase):
     def setUp(self):
         self.yaml = yaml.safe_load((PKG / "services.yaml").read_text(encoding="utf-8"))
         scope = load_exact_nodes()
-        self.registered = {name for name, *_ in scope["_WRITE_SERVICES"]} | {scope["SERVICE_UPLOAD_MEDIA"], scope["SERVICE_GET_EVENTS"]}
+        self.registered = {name for name, *_ in scope["_WRITE_SERVICES"]} | {scope["SERVICE_UPLOAD_MEDIA"], scope["SERVICE_GET_EVENTS"], scope["SERVICE_GET_REWARDS"]}
 
     def test_every_registered_action_is_in_services_yaml(self):
         self.assertEqual(self.registered, set(self.yaml))

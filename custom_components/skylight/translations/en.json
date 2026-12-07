@@ -195,6 +195,28 @@
         }
       }
     },
+    "get_rewards": {
+      "name": "Get rewards",
+      "description": "List rewards with their IDs, star cost and family member, for use with Redeem reward.",
+      "fields": {
+        "query": {
+          "name": "Name contains",
+          "description": "Only rewards whose name contains this text (case-insensitive)."
+        },
+        "who": {
+          "name": "Family member",
+          "description": "Only rewards for the family member whose name starts with this text."
+        },
+        "include_redeemed": {
+          "name": "Include redeemed",
+          "description": "Also list rewards redeemed in the last 30 days."
+        },
+        "frame_id": {
+          "name": "Frame ID",
+          "description": "Target frame ID. Only required when multiple Skylight frames are configured. When omitted, the single configured frame is used."
+        }
+      }
+    },
     "create_chore": {
       "name": "Create chore",
       "description": "Add a chore to the frame's chore chart, assigned to one or more family members. Skylight creates a separate chore per assignee.",

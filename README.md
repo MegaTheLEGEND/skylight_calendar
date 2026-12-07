@@ -373,6 +373,7 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 | `skylight.create_list` | Create a shopping or to-do list. |
 | `skylight.delete_list` | Permanently delete a list and its items. |
 | `skylight.create_reward` | Add a reward that can be bought with stars. Skylight stores one reward per family member, so this creates one per ID given. |
+| `skylight.get_rewards` | List rewards with their IDs, star cost and family member, to find the `reward_id` and `category_id` for `redeem_reward`. Returns data. |
 | `skylight.redeem_reward` | Spend a family member's stars on a reward. |
 | `skylight.create_recipe` | Add a recipe to the meal planner. |
 | `skylight.plan_meal` | Put a recipe in a meal slot on a given day. |
