@@ -221,6 +221,7 @@ SERVICE_CREATE_EVENT = "create_event"
 SERVICE_UPDATE_EVENT = "update_event"
 SERVICE_DELETE_EVENT = "delete_event"
 SERVICE_GET_EVENTS = "get_events"
+SERVICE_GET_REWARDS = "get_rewards"
 SERVICE_CREATE_CHORE = "create_chore"
 SERVICE_UPDATE_CHORE = "update_chore"
 SERVICE_COMPLETE_CHORE = "complete_chore"
@@ -305,6 +306,18 @@ GET_EVENTS_SCHEMA = vol.Schema(
         **_FRAME_ID_FIELD,
     }
 )
+
+GET_REWARDS_SCHEMA = vol.Schema(
+    {
+        vol.Optional("query"): cv.string,
+        vol.Optional("who"): cv.string,
+        vol.Optional("include_redeemed", default=False): cv.boolean,
+        **_FRAME_ID_FIELD,
+    }
+)
+
+# How far back skylight.get_rewards looks for redeemed rewards, as the web app does.
+REDEEMED_WINDOW = timedelta(days=30)
 
 
 def _has_assignee(data: dict) -> dict:
@@ -731,6 +744,73 @@ async def _get_events(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) 
     return {"events": events}
 
 
+def _reward_category_id(reward: Mapping[str, Any]) -> str:
+    """The family member a reward belongs to: Skylight gives each reward one category."""
+    rel = ((reward.get("relationships") or {}).get("category") or {}).get("data")
+    if isinstance(rel, dict) and rel.get("id") is not None:
+        return str(rel["id"])
+    attrs = reward.get("attributes") or {}
+    if attrs.get("category_id") is not None:
+        return str(attrs["category_id"])
+    many = ((reward.get("relationships") or {}).get("categories") or {}).get("data") or []
+    return str(many[0].get("id")) if many and isinstance(many[0], dict) else ""
+
+
+async def _get_rewards(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> dict:
+    """List rewards with their IDs, star cost and family member (read-only).
+
+    skylight.redeem_reward needs a reward_id and the member's category_id; nothing else
+    gives them. Skylight keeps one reward record per family member, so the same reward
+    appears once for each member it was made for.
+    """
+    query = (data.get("query") or "").strip().casefold()
+    who = (data.get("who") or "").strip().casefold()
+    include_redeemed = bool(data.get("include_redeemed"))
+    names = {
+        str(c.get("id")): (c.get("attributes") or {}).get("label") or ""
+        for c in (await api.get_categories(frame_id)).get("data", []) or []
+    }
+    if include_redeemed:
+        now = dt_util.now()
+        raw = await api.get_rewards(
+            frame_id, (now - REDEEMED_WINDOW).isoformat(), now.isoformat()
+        )
+    else:
+        raw = await api.get_rewards(frame_id)
+    records = (raw or {}).get("data") or []
+    rewards = []
+    for reward in records if isinstance(records, list) else []:
+        if not isinstance(reward, dict):
+            continue
+        attrs = reward.get("attributes") or {}
+        name = attrs.get("name") or ""
+        category_id = _reward_category_id(reward)
+        member = names.get(category_id, "")
+        redeemed_at = attrs.get("redeemed_at")
+        if redeemed_at and not include_redeemed:
+            continue
+        if query and query not in name.casefold():
+            continue
+        if who and not member.casefold().startswith(who):
+            continue
+        rewards.append(
+            {
+                "reward_id": str(reward.get("id")),
+                "name": name,
+                "point_value": attrs.get("point_value"),
+                "emoji": attrs.get("emoji_icon") or "",
+                "description": attrs.get("description") or "",
+                "category_id": category_id,
+                "who": member,
+                "redeemed": bool(redeemed_at),
+                "redeemed_at": redeemed_at,
+                "stays_available": bool(attrs.get("respawn_on_redemption")),
+            }
+        )
+    rewards.sort(key=lambda r: (r["who"].casefold(), r["point_value"] or 0, r["name"].casefold()))
+    return {"rewards": rewards}
+
+
 async def _update_chore(
     api: SkylightAPI, frame_id: str, data: Mapping[str, Any]
 ) -> None:
@@ -889,7 +969,12 @@ _WRITE_SERVICES: tuple[tuple[str, vol.Schema, str, ServiceAction], ...] = (
     ),
 )
 
-_ALL_SERVICES = (SERVICE_UPLOAD_MEDIA, SERVICE_GET_EVENTS, *(name for name, *_ in _WRITE_SERVICES))
+_ALL_SERVICES = (
+    SERVICE_UPLOAD_MEDIA,
+    SERVICE_GET_EVENTS,
+    SERVICE_GET_REWARDS,
+    *(name for name, *_ in _WRITE_SERVICES),
+)
 
 
 async def _async_authorize_frame_write(
@@ -1042,6 +1127,23 @@ def _async_register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(
         DOMAIN, SERVICE_GET_EVENTS, _handle_get_events,
         schema=GET_EVENTS_SCHEMA, supports_response=SupportsResponse.ONLY,
+    )
+
+    async def _handle_get_rewards(call: ServiceCall) -> ServiceResponse:
+        entry_data = _resolve_entry(hass, call.data.get("frame_id"))
+        await _async_authorize_frame_write(hass, call, entry_data["frame_id"])
+        try:
+            return await _get_rewards(entry_data["api"], entry_data["frame_id"], call.data)
+        except (SkylightAPIError, SkylightAuthError) as err:
+            raise_write_error(
+                err,
+                auth_action="fetching rewards",
+                api_message=f"Skylight rejected {DOMAIN}.get_rewards: {err}",
+            )
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_GET_REWARDS, _handle_get_rewards,
+        schema=GET_REWARDS_SCHEMA, supports_response=SupportsResponse.ONLY,
     )
 
 
