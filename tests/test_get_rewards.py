@@ -36,8 +36,8 @@ class FakeAPI:
 
     async def get_categories(self, frame_id):
         return {"data": [
-            {"id": "11", "attributes": {"label": "Amelia", "linked_to_profile": True}},
-            {"id": "12", "attributes": {"label": "Zachariah", "linked_to_profile": True}},
+            {"id": "11", "attributes": {"label": "Alex", "linked_to_profile": True}},
+            {"id": "12", "attributes": {"label": "Samuel", "linked_to_profile": True}},
         ]}
 
     async def get_rewards(self, frame_id, redeemed_at_min=None, redeemed_at_max=None):
@@ -62,16 +62,16 @@ class GetRewardsTests(unittest.TestCase):
     def test_lists_open_rewards_by_member_then_cost(self):
         out = self.act()
         self.assertEqual([(r["who"], r["name"]) for r in out],
-                         [("Amelia", "Ice Cream"), ("Zachariah", "Ice Cream"), ("Zachariah", "Trampoline")])
+                         [("Alex", "Ice Cream"), ("Samuel", "Ice Cream"), ("Samuel", "Trampoline")])
         self.assertEqual(out[0], {
             "reward_id": "2", "name": "Ice Cream", "point_value": 10, "emoji": "⭐", "description": "",
-            "category_id": "11", "who": "Amelia", "redeemed": False, "redeemed_at": None,
+            "category_id": "11", "who": "Alex", "redeemed": False, "redeemed_at": None,
             "stays_available": True,
         })
         self.assertEqual(self.api.windows, [(None, None)])
 
     def test_filters_by_member_prefix_and_name(self):
-        self.assertEqual([r["reward_id"] for r in self.act(who="zach")], ["1", "3"])
+        self.assertEqual([r["reward_id"] for r in self.act(who="sam")], ["1", "3"])
         self.assertEqual([r["reward_id"] for r in self.act(query="tramp")], ["3"])
 
     def test_include_redeemed_asks_for_the_last_30_days(self):

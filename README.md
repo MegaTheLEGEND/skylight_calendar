@@ -361,7 +361,8 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 | Action | What it does |
 |---|---|
 | `skylight.upload_media` | Send a photo or short video to the frame. See [Uploading photos and videos](#uploading-photos-and-videos). |
-| `skylight.create_event` | Add a calendar event, optionally for one or more family members. See [Creating calendar events](#creating-calendar-events). |
+| `skylight.create_event` | Add a calendar event, optionally for one or more family members. `calendar` puts it on a connected calendar instead of the frame's own. See [Creating calendar events](#creating-calendar-events). |
+| `skylight.get_calendars` | List the calendars connected to the frame (name, account, IDs and whether each is editable), for the `calendar` field. Returns data. |
 | `skylight.get_events` | List events with their IDs and family members. Returns data. |
 | `skylight.update_event` | Change an event's title, time, notes, place or family members. |
 | `skylight.delete_event` | Permanently delete one event. |
@@ -554,11 +555,11 @@ action: skylight.create_event
 data:
   summary: Dentist
   start: "2026-09-01 14:00:00"   # end defaults to one hour later
-  assignees: [Amelia]
+  assignees: [Alex]
   location: Dr Smith's office
 ```
 
-Pass a bare date for an all-day event. As with Home Assistant's calendar actions, the end date of an all-day event is exclusive, so a two-day trip on 1 and 2 September is `start: "2026-09-01"`, `end: "2026-09-03"`. Events created this way go on the frame's own Skylight calendar.
+Pass a bare date for an all-day event. As with Home Assistant's calendar actions, the end date of an all-day event is exclusive, so a two-day trip on 1 and 2 September is `start: "2026-09-01"`, `end: "2026-09-03"`. Events created this way go on the frame's own Skylight calendar unless you pass `calendar`: the name of a connected Google or iCloud calendar, or `account/name` when two share a name. `skylight.get_calendars` lists the connected calendars; only editable ones are accepted.
 
 ### Changing or deleting an event
 
@@ -578,7 +579,7 @@ action: skylight.update_event
 data:
   event_id: "{{ found.events[0].event_id }}"
   start: "2026-12-16"        # all day
-  assignees: [Amelia]
+  assignees: [Alex]
 ```
 
 ---

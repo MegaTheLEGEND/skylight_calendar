@@ -222,6 +222,7 @@ SERVICE_UPDATE_EVENT = "update_event"
 SERVICE_DELETE_EVENT = "delete_event"
 SERVICE_GET_EVENTS = "get_events"
 SERVICE_GET_REWARDS = "get_rewards"
+SERVICE_GET_CALENDARS = "get_calendars"
 SERVICE_CREATE_CHORE = "create_chore"
 SERVICE_UPDATE_CHORE = "update_chore"
 SERVICE_COMPLETE_CHORE = "complete_chore"
@@ -269,6 +270,8 @@ CREATE_EVENT_SCHEMA = vol.Schema(
         # Unlike chores, Skylight keeps one event for all its assignees.
         vol.Optional("assignees"): vol.All(cv.ensure_list, [cv.string]),
         vol.Optional("category_ids"): vol.All(cv.ensure_list, [cv.string]),
+        # A connected calendar (Google, iCloud) to sync the event to, by name.
+        vol.Optional("calendar"): vol.All(cv.string, vol.Strip, vol.Length(min=1)),
         **_FRAME_ID_FIELD,
     }
 )
@@ -297,6 +300,8 @@ DELETE_EVENT_SCHEMA = vol.Schema(
         **_FRAME_ID_FIELD,
     }
 )
+
+GET_CALENDARS_SCHEMA = vol.Schema({**_FRAME_ID_FIELD})
 
 GET_EVENTS_SCHEMA = vol.Schema(
     {
@@ -612,8 +617,84 @@ def _event_window(start, end):
     return start, end, all_day
 
 
+def _source_calendar_list(resp: Mapping[str, Any]) -> list[dict]:
+    """Flatten a source_calendars response into name, ids and account email."""
+    accounts = {
+        str(inc.get("id")): (inc.get("attributes") or {}).get("email")
+        for inc in resp.get("included", []) or []
+        if inc.get("type") == "calendar_account"
+    }
+    out = []
+    for entry in resp.get("data", []) or []:
+        a = entry.get("attributes") or {}
+        account = (((entry.get("relationships") or {}).get("calendar_account") or {})
+                   .get("data") or {})
+        account_id = account.get("id") or a.get("calendar_account_id")
+        out.append({
+            "id": str(entry.get("id")),
+            "name": a.get("label") or a.get("name") or a.get("source_id") or "",
+            "calendar_id": a.get("source_id"),
+            "calendar_account_id": str(account_id) if account_id is not None else None,
+            "account_email": accounts.get(str(account_id)),
+            "editable": bool(a.get("editable")),
+            "default_for_new_events": bool(a.get("default_for_new_events")),
+        })
+    return out
+
+
+async def _resolve_calendar(api: SkylightAPI, frame_id: str, wanted: str) -> dict:
+    """Find a writable connected calendar by name, "account/name" or id.
+
+    Skylight only copies an event to Google or iCloud when the event names that
+    calendar; a matching name alone isn't enough, so an unknown or read-only one
+    is an error rather than an event that silently stays on the frame.
+    """
+    calendars = [
+        c for c in _source_calendar_list(await api.get_source_calendars(frame_id))
+        if c["editable"] and c["calendar_id"] and c["calendar_account_id"]
+    ]
+    key = wanted.strip().casefold()
+
+    def labels(c):
+        yield c["id"]
+        yield c["name"].casefold()
+        if c["account_email"]:
+            yield f'{c["account_email"]}/{c["name"]}'.casefold()
+
+    matches = [c for c in calendars if key in labels(c)]
+    if len(matches) == 1:
+        return matches[0]
+    known = ", ".join(
+        sorted(f'{c["account_email"]}/{c["name"]}' if c["account_email"] else c["name"]
+               for c in calendars)
+    ) or "none"
+    if matches:
+        raise HomeAssistantError(
+            f"More than one Skylight calendar is called {wanted!r}; "
+            f"use account/name. Writable calendars: {known}."
+        )
+    raise HomeAssistantError(
+        f"No writable Skylight calendar called {wanted!r}. Writable calendars: {known}."
+    )
+
+
+async def _calendar_target(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> dict:
+    if not (wanted := data.get("calendar")):
+        return {}
+    cal = await _resolve_calendar(api, frame_id, wanted)
+    return {"calendar_account_id": cal["calendar_account_id"], "calendar_id": cal["calendar_id"]}
+
+
+async def _get_calendars(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> dict:
+    """List the connected calendars, so callers know what ``calendar`` accepts."""
+    return {"calendars": _source_calendar_list(await api.get_source_calendars(frame_id))}
+
+
 async def _create_event(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> None:
-    """Create an event on the frame's own calendar, optionally for family members.
+    """Create an event on the frame, optionally for family members.
+
+    It lands on the frame's own calendar, or on a connected calendar when
+    ``calendar`` names one.
 
     This is what ``calendar.create_event`` can't do: the generic HA action has no
     way to say whose event it is, so events made there show up unassigned.
@@ -632,6 +713,7 @@ async def _create_event(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]
         location=data.get("location"),
         category_ids=list(dict.fromkeys(category_ids)) or None,
         timezone=str(dt_util.get_default_time_zone()),
+        **await _calendar_target(api, frame_id, data),
     )
 
 
@@ -973,6 +1055,7 @@ _ALL_SERVICES = (
     SERVICE_UPLOAD_MEDIA,
     SERVICE_GET_EVENTS,
     SERVICE_GET_REWARDS,
+    SERVICE_GET_CALENDARS,
     *(name for name, *_ in _WRITE_SERVICES),
 )
 
@@ -1144,6 +1227,23 @@ def _async_register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(
         DOMAIN, SERVICE_GET_REWARDS, _handle_get_rewards,
         schema=GET_REWARDS_SCHEMA, supports_response=SupportsResponse.ONLY,
+    )
+
+    async def _handle_get_calendars(call: ServiceCall) -> ServiceResponse:
+        entry_data = _resolve_entry(hass, call.data.get("frame_id"))
+        await _async_authorize_frame_write(hass, call, entry_data["frame_id"])
+        try:
+            return await _get_calendars(entry_data["api"], entry_data["frame_id"], call.data)
+        except (SkylightAPIError, SkylightAuthError) as err:
+            raise_write_error(
+                err,
+                auth_action="fetching calendars",
+                api_message=f"Skylight rejected {DOMAIN}.get_calendars: {err}",
+            )
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_GET_CALENDARS, _handle_get_calendars,
+        schema=GET_CALENDARS_SCHEMA, supports_response=SupportsResponse.ONLY,
     )
 
 
