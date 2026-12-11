@@ -98,7 +98,6 @@ class SkylightLatestPhoto(
             "created_at": attrs.get("created_at"),
             "status": attrs.get("status"),
             "asset_type": attrs.get("asset_type"),
-            "thumbnail_url": attrs.get("thumbnail_url"),
             "sender_id": attrs.get("sender_id"),
         }
 
