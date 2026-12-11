@@ -1125,11 +1125,11 @@ def _async_register_services(hass: HomeAssistant) -> None:
         api: SkylightAPI = entry_data["api"]
         frame_id: str = entry_data["frame_id"]
 
-        # Validate + read the file. Path check is defensive — HA doesn't restrict
-        # local paths but we surface an actionable error early.
+        # Validate + read the file. The allowlist check is string logic — cheap
+        # and first, so a disallowed path never gets stat'ed at all. The
+        # existence check IS a filesystem stat: keep it off the event loop in
+        # the executor, together with the read itself.
         path = Path(file_path).expanduser()
-        if not path.is_file():
-            raise HomeAssistantError(f"File not found: {path}")
 
         # Enforce allowlist_external_dirs so users can't sneak arbitrary reads.
         if not hass.config.is_allowed_path(str(path)):
@@ -1139,6 +1139,11 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 "configuration.yaml, or drop the file into /config."
             )
 
+        def _read_upload() -> bytes:
+            if not path.is_file():
+                raise FileNotFoundError(f"File not found: {path}")
+            return path.read_bytes()
+
         ext = path.suffix.lstrip(".").lower() or "jpg"
         if ext not in _ALLOWED_EXTS:
             raise HomeAssistantError(
@@ -1147,8 +1152,11 @@ def _async_register_services(hass: HomeAssistant) -> None:
             )
         content_type = mimetypes.guess_type(str(path))[0] or f"image/{ext}"
 
-        # Read off the event loop.
-        file_data = await hass.async_add_executor_job(path.read_bytes)
+        # Stat + read off the event loop.
+        try:
+            file_data = await hass.async_add_executor_job(_read_upload)
+        except FileNotFoundError as err:
+            raise HomeAssistantError(str(err)) from err
 
         _LOGGER.info(
             "Skylight upload_media: uploading %s (%d bytes, %s) to frame %s",
