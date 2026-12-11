@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Any
 
 from homeassistant.components.sensor import SensorEntity, SensorEntityDescription
@@ -34,6 +35,7 @@ async def async_setup_entry(
     entities: list[SensorEntity] = [
         SkylightChoresTodaySensor(coord, frame_id, frame_name),
         SkylightAllChoresSensor(coord, frame_id, frame_name),
+        SkylightAllMealsSensor(coord, frame_id, frame_name),
         SkylightMealsTodaySensor(coord, frame_id, frame_name),
     ]
 
@@ -275,6 +277,36 @@ def _meal_scheduled_for_today(attrs: dict, today: str) -> bool:
     return isinstance(when, str) and when.startswith(today)
 
 
+def _meal_dates(attrs: dict) -> list[str]:
+    """Every date a meal occurs on, ISO ``YYYY-MM-DD``, deduped and sorted.
+
+    Skylight schedules meals via ``instances: [ISO-date, ...]`` — one-off
+    planned meals get a single-element list. Fall back to the legacy
+    ``date``/``starts_at`` field for payloads without instances.
+    """
+    instances = [str(i)[:10] for i in (attrs.get("instances") or [])]
+    if instances:
+        return sorted(set(instances))
+    when = _meal_when(attrs)
+    return [when[:10]] if when else []
+
+
+def _all_meal_rows(
+    data: dict, start: str, end: str
+) -> list[tuple[dict, list[str]]]:
+    """``(meal, in-window dates)`` for every meal occurring on at least one
+    day between ``start`` and ``end`` (inclusive). Meals without any
+    occurrence date are skipped, consistent with the today sensors.
+    """
+    rows: list[tuple[dict, list[str]]] = []
+    for m in _meal_entries(data or {}):
+        attrs = m.get("attributes", {}) if isinstance(m, dict) else {}
+        dates = [d for d in _meal_dates(attrs) if start <= d <= end]
+        if dates:
+            rows.append((m, dates))
+    return rows
+
+
 def _meal_category_id(m: dict) -> str | None:
     rel = (m.get("relationships", {}) or {}).get("meal_category", {}) or {}
     data = rel.get("data") or {}
@@ -419,6 +451,58 @@ class SkylightMemberChoresSensor(_SkylightBaseSensor):
         return {
             "chores": [_enrich_chore(c, cat_map) for c in chores],
             "by_status": _status_breakdown(chores),
+        }
+
+
+class SkylightAllMealsSensor(_SkylightBaseSensor):
+    """Every meal in the coordinator's cached window (today through +7 days),
+    unfiltered by date — the meal-planning counterpart of ``All chores``.
+
+    Skylight returns planned meals for the whole requested window: one-off
+    meals carry a single-element ``instances`` list, so future dinners are
+    already in ``coordinator.data`` and only the today sensors' own date
+    check hides them. Meals without any occurrence date are skipped,
+    consistent with the today sensors.
+    """
+
+    _attr_name = "All meals"
+    _attr_icon = "mdi:silverware-fork-knife"
+
+    def __init__(self, coordinator, frame_id, frame_name):
+        super().__init__(coordinator, frame_id, frame_name)
+        self._attr_unique_id = f"skylight_{frame_id}_all_meals"
+
+    def _rows(self) -> list[tuple[dict, list[str]]]:
+        now = dt_util.now().date()
+        return _all_meal_rows(
+            self.coordinator.data or {},
+            now.isoformat(),
+            (now + timedelta(days=7)).isoformat(),
+        )
+
+    @property
+    def native_value(self) -> int:
+        return len(self._rows())
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        rows = self._rows()
+        cats, recipes = _meal_included_maps(self.coordinator.data or {})
+        by_slot: dict[str, int] = {name: 0 for name in MEAL_CATEGORY_NAMES.values()}
+        by_date: dict[str, int] = {}
+        meals: list[dict[str, Any]] = []
+        for m, dates in rows:
+            slot = MEAL_CATEGORY_NAMES.get(_meal_category_id(m) or "", "Other")
+            by_slot[slot] = by_slot.get(slot, 0) + 1
+            for d in dates:
+                by_date[d] = by_date.get(d, 0) + 1
+            entry = _enrich_meal(m, cats, recipes)
+            entry["dates"] = dates
+            meals.append(entry)
+        return {
+            "meals": meals,
+            "by_slot": by_slot,
+            "by_date": dict(sorted(by_date.items())),
         }
 
 
