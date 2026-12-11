@@ -160,6 +160,7 @@ Entity IDs are built from your frame's name and each family member's name. The e
 | `sensor.<frame>_chores_today` | Number of chores | `chores[]` (id, summary, description, emoji, status, reward_points, start_date, start_time, completed_on, recurrence_rrule, routine, assignee_id, assignee) and `by_status` |
 | `sensor.<person>_chores_today` | Number of chores for that person | Same `chores[]` as above, for that person only |
 | `sensor.<frame>_meals_today` | Number of meals | `meals[]` (id, summary, category, recipe_title, recipe_description, note, recurrence_rrule, instances) and `by_slot` |
+| `sensor.<frame>_all_meals` | Number of meals this week | `meals[]` (same fields as `meals_today` plus `dates[]`, the in-window occurrence dates) and `by_slot`, `by_date` |
 | `sensor.<frame>_breakfast_today`, `_lunch_today`, `_dinner_today`, `_snack_today` | Meal names separated by commas, or `none` | Full details in `meals[]` |
 | `sensor.<person>_stars` | Current star balance | One per family member |
 | `sensor.<frame>_task_box` | Number of items | `items[]`: reusable chore templates the frame picks from when adding a chore (summary, emoji, reward_points, routine) |
