@@ -835,6 +835,25 @@ class SkylightAPI:
     async def get_reward_points(self, frame_id: str) -> dict:
         return await self._request("GET", f"/api/frames/{frame_id}/reward_points")
 
+    async def adjust_reward_points(
+        self, frame_id: str, category_ids: list[str], points: int
+    ) -> dict:
+        """Give (positive ``points``) or take away (negative) stars directly.
+
+        The same call the Skylight app's "Give stars" sheet makes: a flat body
+        with the members' ``category_ids`` and a signed ``points`` delta, applied
+        to each member. Taking stars away needs a Calendar Plus subscription on
+        Skylight's side; without it the request is rejected.
+        """
+        return await self._request(
+            "POST",
+            f"/api/frames/{frame_id}/reward_points",
+            json_body={
+                "category_ids": [str(c) for c in category_ids],
+                "points": int(points),
+            },
+        )
+
     async def get_rewards(
         self,
         frame_id: str,

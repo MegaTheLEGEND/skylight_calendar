@@ -377,6 +377,8 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 | `skylight.create_reward` | Add a reward that can be bought with stars. Skylight stores one reward per family member, so this creates one per ID given. |
 | `skylight.get_rewards` | List rewards with their IDs, star cost and family member, to find the `reward_id` and `category_id` for `redeem_reward`. Returns data. |
 | `skylight.redeem_reward` | Spend a family member's stars on a reward. |
+| `skylight.add_stars` | Give stars to family members (by name with `who`, or by `category_ids`) without a chore, like the app's Give stars. |
+| `skylight.remove_stars` | Take stars away from family members. Skylight only allows this with a Calendar Plus subscription. |
 | `skylight.create_recipe` | Add a recipe to the meal planner. |
 | `skylight.plan_meal` | Put a recipe in a meal slot on a given day. |
 | `skylight.add_recipe_to_grocery_list` | Add a recipe's ingredients to the default grocery list. |

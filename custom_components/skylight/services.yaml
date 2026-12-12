@@ -570,6 +570,68 @@ redeem_reward:
         text: {}
     frame_id: *frame_id
 
+add_stars:
+  name: Add stars
+  description: >-
+    Give stars to one or more family members without a chore, like the Skylight app's Give stars.
+  fields:
+    stars:
+      name: Stars
+      description: Stars to give each member.
+      required: true
+      example: 2
+      selector:
+        number:
+          min: 1
+          max: 10000
+          mode: box
+    who:
+      name: Who
+      description: >-
+        Family member names, one or several, matched case-insensitively against
+        the frame's profiles. Either this or Family member IDs is required.
+      example: '["Alex"]'
+      selector:
+        object: {}
+    category_ids:
+      name: Family member IDs
+      description: Category IDs, as an alternative to Who.
+      example: '["9115870"]'
+      selector:
+        object: {}
+    frame_id: *frame_id
+
+remove_stars:
+  name: Remove stars
+  description: >-
+    Take stars away from one or more family members. Skylight only allows this with a Calendar Plus subscription.
+  fields:
+    stars:
+      name: Stars
+      description: Stars to take from each member.
+      required: true
+      example: 2
+      selector:
+        number:
+          min: 1
+          max: 10000
+          mode: box
+    who:
+      name: Who
+      description: >-
+        Family member names, one or several, matched case-insensitively against
+        the frame's profiles. Either this or Family member IDs is required.
+      example: '["Alex"]'
+      selector:
+        object: {}
+    category_ids:
+      name: Family member IDs
+      description: Category IDs, as an alternative to Who.
+      example: '["9115870"]'
+      selector:
+        object: {}
+    frame_id: *frame_id
+
 create_recipe:
   name: Create recipe
   description: Add a recipe to the frame's meal planner.
