@@ -24,6 +24,7 @@ EXPECTED_METHODS = {
     'create_event': 'create_calendar_event', 'update_event': 'update_calendar_event', 'delete_event': 'delete_calendar_event', 'create_chore': 'create_chores', 'create_task': 'create_task_box_item',
     'create_list': 'create_list', 'delete_list': 'delete_list', 'delete_chore': 'delete_chore',
     'create_reward': 'create_reward', 'redeem_reward': 'redeem_reward',
+    'add_stars': 'adjust_reward_points', 'remove_stars': 'adjust_reward_points',
     'create_recipe': 'create_recipe', 'plan_meal': 'create_meal_sitting',
     'add_recipe_to_grocery_list': 'add_recipe_to_grocery_list',
     'upload_media': 'upload_media', 'update_chore': 'update_chore',
@@ -52,7 +53,7 @@ class SkylightAuthError(Exception): pass
 def load_exact_nodes():
     target = SOURCE / 'custom_components/skylight/__init__.py'
     tree = ast.parse(target.read_text(encoding='utf-8'))
-    function_names = {'_resolve_entry', '_resolve_assignees', '_async_authorize_frame_write', '_make_write_handler', '_async_register_services', '_event_window', '_create_event', '_update_event', '_delete_event', '_get_events', '_event_category_ids', '_source_calendar_list', '_resolve_calendar', '_calendar_target', '_get_calendars', '_get_rewards', '_reward_category_id', '_create_chore', '_update_chore', '_complete_chore', '_create_task', '_create_list', '_delete_list', '_delete_chore', '_create_reward', '_redeem_reward', '_create_recipe', '_plan_meal', '_add_recipe_to_grocery'}
+    function_names = {'_resolve_entry', '_resolve_assignees', '_async_authorize_frame_write', '_make_write_handler', '_async_register_services', '_event_window', '_create_event', '_update_event', '_delete_event', '_get_events', '_event_category_ids', '_source_calendar_list', '_resolve_calendar', '_calendar_target', '_get_calendars', '_get_rewards', '_reward_category_id', '_create_chore', '_update_chore', '_complete_chore', '_create_task', '_create_list', '_delete_list', '_delete_chore', '_create_reward', '_redeem_reward', '_star_recipients', '_add_stars', '_remove_stars', '_create_recipe', '_plan_meal', '_add_recipe_to_grocery'}
     nodes = []
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in function_names:
@@ -132,7 +133,7 @@ class Rig:
         self.scope['_async_register_services'](self.hass)
 
     async def call(self, service, frame=None):
-        data = {'summary':'offline', 'routine':False, 'up_for_grabs':False, 'label':'offline', 'kind':'to_do', 'list_id':'list', 'chore_id':'12345', 'emoji':'🧹', 'reward_points':1, 'start':date(2025,1,1), 'event_id':'ev1', 'category_id':'fake-person', 'name':'reward', 'point_value':1, 'respawn_on_redemption':False, 'reward_id':'reward', 'date':date(2025,1,1), 'meal_category_id':'meal', 'recipe_id':'recipe', 'file_path':'/fake.jpg', 'assignees':['Alex']}
+        data = {'summary':'offline', 'routine':False, 'up_for_grabs':False, 'label':'offline', 'kind':'to_do', 'list_id':'list', 'chore_id':'12345', 'emoji':'🧹', 'reward_points':1, 'start':date(2025,1,1), 'event_id':'ev1', 'category_id':'fake-person', 'name':'reward', 'point_value':1, 'respawn_on_redemption':False, 'reward_id':'reward', 'date':date(2025,1,1), 'meal_category_id':'meal', 'recipe_id':'recipe', 'file_path':'/fake.jpg', 'assignees':['Alex'], 'stars':1, 'who':['Alex']}
         if frame is not None: data['frame_id'] = frame
         # Nonempty assignees force the pre-write categories API path.
         await self.hass.services.handlers['skylight', service](NS(service=service, data=data, context=NS(user_id=self.uid)))

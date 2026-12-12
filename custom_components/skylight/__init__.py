@@ -232,6 +232,8 @@ SERVICE_DELETE_LIST = "delete_list"
 SERVICE_DELETE_CHORE = "delete_chore"
 SERVICE_CREATE_REWARD = "create_reward"
 SERVICE_REDEEM_REWARD = "redeem_reward"
+SERVICE_ADD_STARS = "add_stars"
+SERVICE_REMOVE_STARS = "remove_stars"
 SERVICE_CREATE_RECIPE = "create_recipe"
 SERVICE_PLAN_MEAL = "plan_meal"
 SERVICE_ADD_RECIPE_TO_GROCERY_LIST = "add_recipe_to_grocery_list"
@@ -476,6 +478,28 @@ REDEEM_REWARD_SCHEMA = vol.Schema(
         vol.Optional("category_id"): cv.string,
         **_FRAME_ID_FIELD,
     }
+)
+
+
+def _has_star_recipients(data: dict) -> dict:
+    """Stars go to named members or to category IDs, never both or neither."""
+    if bool(data.get("who")) == bool(data.get("category_ids")):
+        raise vol.Invalid("Supply exactly one of who or category_ids")
+    if "who" in data and not all(name.strip() for name in data["who"]):
+        raise vol.Invalid("who must contain family member names")
+    return data
+
+
+ADJUST_STARS_SCHEMA = vol.All(
+    vol.Schema(
+        {
+            vol.Required("stars"): vol.All(vol.Coerce(int), vol.Range(min=1, max=10000)),
+            vol.Optional("who"): vol.All(cv.ensure_list, [cv.string]),
+            vol.Optional("category_ids"): vol.All(cv.ensure_list, [cv.string]),
+            **_FRAME_ID_FIELD,
+        }
+    ),
+    _has_star_recipients,
 )
 
 CREATE_RECIPE_SCHEMA = vol.Schema(
@@ -1003,6 +1027,26 @@ async def _redeem_reward(api: SkylightAPI, frame_id: str, data: Mapping[str, Any
     await api.redeem_reward(frame_id, data["reward_id"], data.get("category_id"))
 
 
+async def _star_recipients(
+    api: SkylightAPI, frame_id: str, data: Mapping[str, Any]
+) -> list[str]:
+    if names := data.get("who"):
+        return await _resolve_assignees(api, frame_id, names)
+    return list(data["category_ids"])
+
+
+async def _add_stars(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> None:
+    await api.adjust_reward_points(
+        frame_id, await _star_recipients(api, frame_id, data), data["stars"]
+    )
+
+
+async def _remove_stars(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> None:
+    await api.adjust_reward_points(
+        frame_id, await _star_recipients(api, frame_id, data), -data["stars"]
+    )
+
+
 async def _create_recipe(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> None:
     await api.create_recipe(
         frame_id,
@@ -1041,6 +1085,8 @@ _WRITE_SERVICES: tuple[tuple[str, vol.Schema, str, ServiceAction], ...] = (
     (SERVICE_DELETE_CHORE, DELETE_CHORE_SCHEMA, "sensor_coordinator", _delete_chore),
     (SERVICE_CREATE_REWARD, CREATE_REWARD_SCHEMA, "sensor_coordinator", _create_reward),
     (SERVICE_REDEEM_REWARD, REDEEM_REWARD_SCHEMA, "sensor_coordinator", _redeem_reward),
+    (SERVICE_ADD_STARS, ADJUST_STARS_SCHEMA, "sensor_coordinator", _add_stars),
+    (SERVICE_REMOVE_STARS, ADJUST_STARS_SCHEMA, "sensor_coordinator", _remove_stars),
     (SERVICE_CREATE_RECIPE, CREATE_RECIPE_SCHEMA, "sensor_coordinator", _create_recipe),
     (SERVICE_PLAN_MEAL, PLAN_MEAL_SCHEMA, "sensor_coordinator", _plan_meal),
     (
