@@ -196,7 +196,7 @@ class SkylightTodoList(CoordinatorEntity[SkylightListsCoordinator], TodoListEnti
     async def async_update_todo_item(self, item: TodoItem) -> None:
         attrs: dict = {}
         if item.summary is not None:
-            attrs["name"] = item.summary
+            attrs["label"] = item.summary
         if item.status is not None:
             attrs["status"] = _list_item_status(item.status)
         if attrs and item.uid:
