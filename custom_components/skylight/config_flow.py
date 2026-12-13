@@ -84,19 +84,28 @@ def _pkce_pair() -> tuple[str, str]:
     return verifier, challenge
 
 
-def _authorize_url(challenge: str) -> str:
-    qs = _up.urlencode(
-        {
-            "client_id": OAUTH_CLIENT_ID,
-            "response_type": "code",
-            "scope": OAUTH_SCOPE,
-            "redirect_uri": OAUTH_REDIRECT_URI,
-            "code_challenge": challenge,
-            "code_challenge_method": "S256",
-            "prompt": "login",
-        }
-    )
-    return f"{OAUTH_AUTHORIZE_URL}?{qs}"
+def _authorize_url(challenge: str, *, prompt_login: bool = True) -> str:
+    """The OAuth authorize URL for ``challenge``.
+
+    ``prompt=login`` forces a fresh sign-in even when the browser already has
+    a Skylight session. The direct (email/password) sign-in needs that so it is
+    always shown the sign-in form. The browser fallback must NOT send it: with
+    it, a user with email verification is made to sign in again inside the OAuth
+    redirect flow, and Skylight's verification step lands on the dashboard
+    without ever redirecting back with a code. Without it, a browser that is
+    already signed in (verification completed) gets the code immediately.
+    """
+    params = {
+        "client_id": OAUTH_CLIENT_ID,
+        "response_type": "code",
+        "scope": OAUTH_SCOPE,
+        "redirect_uri": OAUTH_REDIRECT_URI,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    }
+    if prompt_login:
+        params["prompt"] = "login"
+    return f"{OAUTH_AUTHORIZE_URL}?{_up.urlencode(params)}"
 
 
 def _extract_code(raw: str) -> str | None:
@@ -217,7 +226,10 @@ class SkylightConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
         errors: dict[str, str] = {}
-        auth_url = self._ensure_pkce()
+        # Same PKCE pair as the direct attempt (its verifier is what the code
+        # must match), but without prompt=login — see _authorize_url.
+        self._ensure_pkce()
+        auth_url = _authorize_url(self._challenge, prompt_login=False)
 
         if user_input is not None:
             code = _extract_code(user_input.get(CONF_CODE, ""))
