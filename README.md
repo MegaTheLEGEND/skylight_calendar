@@ -118,7 +118,7 @@ To update a manual install later, replace the `skylight` folder with the new one
 
 **How sign-in works.** Home Assistant signs in on Skylight's own sign-in page for you, over HTTPS, the same way your browser would, and links the account with OAuth2 (authorization code with PKCE). Your password is used once and isn't stored; Home Assistant keeps only the email (to fill it in next time) and a refresh token, which it renews automatically. You won't need to sign in again unless you sign out of Skylight everywhere or revoke access.
 
-If Skylight changes its sign-in page and direct sign-in stops working, setup switches to signing in from your browser instead: open the link it shows, sign in, then copy the `code` from the address bar of the page you land on (or the whole address) and paste it into Home Assistant within about 30 seconds.
+If Skylight changes its sign-in page and direct sign-in stops working, setup switches to signing in from your browser instead: open the link it shows, sign in, then copy the `code` from the address bar of the page you land on (or the whole address) and paste it into Home Assistant within about 30 seconds. If you use two-factor authentication, finish the emailed verification code and reach your Skylight dashboard first, then open the link again: it returns the `code` immediately. The `code` is the one in the address bar, not the verification code Skylight emails.
 
 ### Polling intervals
 

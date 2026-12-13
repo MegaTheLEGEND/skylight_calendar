@@ -11,7 +11,7 @@
       },
       "browser": {
         "title": "Sign in to Skylight in your browser",
-        "description": "Signing in directly didn't work, so sign in on Skylight's own page instead.\n\n1. [Open Skylight sign-in]({auth_url}) in a new tab.\n2. Sign in with your Skylight email and password.\n3. When the page finishes loading, look at your browser's address bar. It will contain `?code=…`.\n4. Copy the value of `code` (or the whole address; either works) and paste it below within about 30 seconds.",
+        "description": "Signing in directly didn't work, so finish signing in from your own browser instead.\n\n1. [Open Skylight sign-in]({auth_url}) in a new tab.\n2. Sign in with your Skylight email and password, including any verification code Skylight emails you.\n3. If you don't land on a page whose address contains `?code=…`, open the same sign-in link again. Now that you're signed in, it returns there immediately.\n4. Copy the value of `code` (or the whole address; either works) and paste it below within about 30 seconds. This is the code from the address bar, not a verification code Skylight emailed you.",
         "data": {
           "code": "Authorization code"
         }
@@ -26,8 +26,8 @@
     },
     "error": {
       "invalid_auth": "Wrong email or password. Check them in the Skylight app and try again.",
-      "code_rejected": "That code was rejected. Codes expire in about 30 seconds, so open the sign-in link again for a fresh one.",
-      "invalid_code": "That doesn't look like a Skylight authorization code. Paste the value of `code=` from the address bar (or the whole URL).",
+      "code_rejected": "That code was rejected. Codes expire in about 30 seconds, so open the sign-in link again for a fresh one. If you pasted a code Skylight emailed you, that was a verification code, not the authorization code: open the sign-in link and copy `code=` from the address bar.",
+      "invalid_code": "That doesn't look like a Skylight authorization code. Paste the value of `code=` from the address bar after opening the sign-in link (or the whole URL). It is not a verification code Skylight emailed you.",
       "cannot_connect": "Couldn't reach Skylight. Check Home Assistant's internet connection and try again.",
       "no_frames": "No Skylight frames were found on this account.",
       "wrong_account": "That account can't see the frame this entry is set up with. Sign in with the account that owns this frame."
