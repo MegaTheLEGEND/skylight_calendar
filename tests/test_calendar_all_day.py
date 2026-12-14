@@ -144,13 +144,13 @@ class ParseTests(unittest.TestCase):
     def test_source_filtering_still_applies(self):
         raw = {"data": [
             {"id": 1, "attributes": {"all_day": True, "starts_at": "2026-12-01", "ends_at": "2026-12-02"},
-             "relationships": {"source_calendar": {"data": {"id": "7087507"}}}},
+             "relationships": {"source_calendar": {"data": {"id": "9001"}}}},
             {"id": 2, "attributes": {"all_day": True, "starts_at": "2026-12-01", "ends_at": "2026-12-02", "calendar_id": "https://x/cal"},
              "relationships": {}},
             {"id": 3, "attributes": {"all_day": True, "starts_at": "2026-12-01", "ends_at": "2026-12-02"}},
         ]}
         self.assertEqual([e.uid for e in self.parse(raw)], ["1", "2", "3"])
-        self.assertEqual([e.uid for e in self.parse(raw, source_id="7087507")], ["1"])
+        self.assertEqual([e.uid for e in self.parse(raw, source_id="9001")], ["1"])
         self.assertEqual([e.uid for e in self.parse(raw, source_id="zzz", source_key="https://x/cal")], ["2"])
 
     def test_wire_parser(self):
