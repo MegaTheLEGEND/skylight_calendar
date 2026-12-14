@@ -25,7 +25,7 @@ upload_media:
       description: >-
         Target frame ID. Only required when multiple Skylight frames are
         configured. When omitted, the single configured frame is used.
-      example: "5377413"
+      example: "1234567"
       selector:
         text: {}
 
@@ -100,7 +100,7 @@ create_event:
       description: >-
         Target frame ID. Only required when multiple Skylight frames are
         configured. When omitted, the single configured frame is used.
-      example: "5377413"
+      example: "1234567"
       selector:
         text: {}
 
@@ -114,7 +114,7 @@ update_event:
       description: >-
         The event's ID from skylight.get_events. calendar.get_events doesn't return it.
       required: true
-      example: "15362670160"
+      example: "1234567"
       selector:
         text: {}
     summary:
@@ -179,7 +179,7 @@ delete_event:
       description: >-
         The event's ID from skylight.get_events. calendar.get_events doesn't return it.
       required: true
-      example: "15362670160"
+      example: "1234567"
       selector:
         text: {}
     frame_id:
@@ -356,7 +356,7 @@ update_chore:
       name: Chore series ID
       description: Bare numeric series ID, without an occurrence date suffix.
       required: true
-      example: "12345"
+      example: "1234567"
       selector:
         text: {}
     emoji:
@@ -400,7 +400,7 @@ complete_chore:
     category_id:
       name: Family member ID
       description: Existing linked family member on this frame; alternative to a name.
-      example: "67890"
+      example: "1234567"
       selector:
         text: {}
     completed_on:
@@ -501,7 +501,7 @@ delete_chore:
         ID from a chores sensor. An occurrence ID such as 12345-2026-11-04
         deletes its whole series.
       required: true
-      example: "12345"
+      example: "1234567"
       selector:
         text: {}
     frame_id: *frame_id

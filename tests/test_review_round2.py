@@ -44,11 +44,11 @@ def other_account_categories() -> dict:
     """The shape ``get_meal_categories`` returns — IDs from a different account."""
     return {
         "data": [
-            {"id": "6234716", "type": "meal_category",
+            {"id": "7000003", "type": "meal_category",
              "attributes": {"label": "Dinner", "position": 2}},
-            {"id": "6234714", "type": "meal_category",
+            {"id": "7000001", "type": "meal_category",
              "attributes": {"label": "Breakfast", "position": 0}},
-            {"id": "6234715", "type": "meal_category",
+            {"id": "7000002", "type": "meal_category",
              "attributes": {"label": "Lunch", "position": 1}},
         ]
     }
@@ -67,9 +67,9 @@ class MealSlotsTests(unittest.TestCase):
         slots = self.scope["_meal_slots"]({"meal_categories": other_account_categories()})
         # Ordered by the frame's position, not by ID or by our constants.
         self.assertEqual(
-            slots, [("6234714", "Breakfast"), ("6234715", "Lunch"), ("6234716", "Dinner")]
+            slots, [("7000001", "Breakfast"), ("7000002", "Lunch"), ("7000003", "Dinner")]
         )
-        self.assertEqual(self.scope["_meal_slot_names"]({"meal_categories": other_account_categories()})["6234716"], "Dinner")
+        self.assertEqual(self.scope["_meal_slot_names"]({"meal_categories": other_account_categories()})["7000003"], "Dinner")
 
     def test_falls_back_to_well_known_ids_only_without_a_frame_list(self):
         const_names = list(self.scope["MEAL_CATEGORY_NAMES"].items())
@@ -81,7 +81,7 @@ class MealSlotsTests(unittest.TestCase):
     def test_meal_category_resolves_through_the_frame_slots(self):
         enrich = self.scope["_enrich_meal"]
         meal = {"id": "1", "attributes": {"summary": "Tacos"},
-                "relationships": {"meal_category": {"data": {"id": "6234716"}}}}
+                "relationships": {"meal_category": {"data": {"id": "7000003"}}}}
         names = self.scope["_meal_slot_names"]({"meal_categories": other_account_categories()})
         self.assertEqual(enrich(meal, {}, {}, names)["category"], "Dinner")
         # Without the frame's list the same meal can only be "Other" — the bug.
@@ -143,11 +143,27 @@ class SlotIdDocsTests(unittest.TestCase):
         self.assertIn('"category_id": self._category_id', (PKG / "sensor.py").read_text(encoding="utf-8"))
 
     def test_examples_no_longer_cite_one_accounts_ids(self):
-        self.assertNotIn("9115870", (PKG / "services.yaml").read_text(encoding="utf-8"))
-        self.assertNotIn("9115872", (PKG / "services.yaml").read_text(encoding="utf-8"))
+        services = (PKG / "services.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("9115870", services)
+        self.assertNotIn("9115872", services)
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertNotIn('meal_category_id: "9115872"', readme)
         self.assertIn("IDs differ per account", readme)
+
+    def test_id_examples_use_the_placeholder_convention(self):
+        # Record IDs (frames, members, slots, recipes) are per-account values;
+        # examples must never carry a real one from any household.
+        import yaml
+        services = yaml.safe_load((PKG / "services.yaml").read_text(encoding="utf-8"))
+        offenders = []
+        for service, spec in services.items():
+            for field, fspec in (spec.get("fields") or {}).items():
+                if not str(field).endswith("_id") or not isinstance(fspec, dict):
+                    continue
+                example = fspec.get("example")
+                if isinstance(example, str) and example.isdigit() and example != "1234567":
+                    offenders.append(f"{service}.{field}={example}")
+        self.assertEqual(offenders, [], f"non-placeholder ID example(s): {offenders}")
 
 
 if __name__ == "__main__":
