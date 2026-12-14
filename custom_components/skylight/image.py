@@ -70,6 +70,9 @@ class SkylightLatestPhoto(
         if not item:
             self._attr_image_url = None
             self._current_url = None
+            # HA's ImageEntity serves cached bytes forever once loaded; drop
+            # them or a photo removed on the frame keeps showing.
+            self._cached_image = None
             return
         attrs = item.get("attributes", item) or {}
         # Skylight uses `asset_url` (full-size CloudFront URL) as the canonical
@@ -84,6 +87,10 @@ class SkylightLatestPhoto(
         if url and url != self._current_url:
             self._attr_image_last_updated = dt_util.utcnow()
             self._current_url = url
+            # HA's ImageEntity keeps the downloaded bytes in `_cached_image`
+            # and returns them on every later request without looking at the
+            # URL again — clear it so a new photo actually renders.
+            self._cached_image = None
         self._attr_image_url = url
 
     @property

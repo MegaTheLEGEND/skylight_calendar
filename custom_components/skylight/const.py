@@ -73,8 +73,11 @@ CHORE_STATUS_PENDING = "pending"
 # accepted so an API-version change can't silently un-tick every chore in HA.
 CHORE_COMPLETE_STATUSES = frozenset({"complete", "completed"})
 
-# Meal category names (well-known IDs from Skylight production).
-# Used to break out per-slot meal sensors even when no meal is planned.
+# Fallback meal-slot IDs. Skylight assigns different category IDs per account,
+# so the slots come from the frame itself (``get_meal_categories``, exposed to
+# the sensors as ``coordinator.data["meal_categories"]``). These well-known IDs
+# are only used when that list couldn't be fetched, so a transient failure
+# never blanks the slot sensors.
 MEAL_CATEGORY_NAMES = {
     "9115870": "Breakfast",
     "9115871": "Lunch",

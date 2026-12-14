@@ -565,7 +565,7 @@ redeem_reward:
     category_id:
       name: Family member ID
       description: Category ID of the member spending the points.
-      example: "9115870"
+      example: "1234567"
       selector:
         text: {}
     frame_id: *frame_id
@@ -590,9 +590,10 @@ create_recipe:
     meal_category_id:
       name: Meal slot ID
       description: >-
-        Meal category ID (breakfast, lunch, dinner, snack) this recipe belongs
-        to.
-      example: "9115872"
+        Meal category ID for the slot this recipe belongs to. IDs differ per
+        account: each Breakfast/Lunch/Dinner/Snack sensor shows its own as
+        `category_id`.
+      example: "1234567"
       selector:
         text: {}
     frame_id: *frame_id
@@ -610,9 +611,11 @@ plan_meal:
         date: {}
     meal_category_id:
       name: Meal slot ID
-      description: Meal category ID for the slot to fill.
+      description: >-
+        Meal category ID for the slot to fill. IDs differ per account: each
+        Breakfast/Lunch/Dinner/Snack sensor shows its own as `category_id`.
       required: true
-      example: "9115872"
+      example: "1234567"
       selector:
         text: {}
     recipe_id:

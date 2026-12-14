@@ -36,6 +36,7 @@ class _SensorFakeAPI:
     async def get_chores(self, *a, **k): self._maybe()
     async def get_task_box(self, *a, **k): self._maybe()
     async def get_meals(self, *a, **k): self._maybe()
+    async def get_meal_categories(self, *a, **k): self._maybe()
     async def get_reward_points(self, *a, **k): self._maybe()
     async def get_categories(self, *a, **k): self._maybe()
 

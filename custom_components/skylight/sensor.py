@@ -49,8 +49,8 @@ async def async_setup_entry(
         )
 
     # Per-slot meal sensors (Breakfast/Lunch/Dinner/Snack) — always present so cards work
-    # even when no meal is planned for a slot.
-    for cat_id, label in MEAL_CATEGORY_NAMES.items():
+    # even when no meal is planned for a slot. The IDs are the frame's own.
+    for cat_id, label in _meal_slots(coord.data or {}):
         entities.append(
             SkylightMealSlotSensor(coord, frame_id, frame_name, cat_id, label)
         )
@@ -183,7 +183,10 @@ def _meal_included_maps(data: dict) -> tuple[dict[str, dict], dict[str, dict]]:
 
 
 def _enrich_meal(
-    m: dict, cats: dict[str, dict], recipes: dict[str, dict]
+    m: dict,
+    cats: dict[str, dict],
+    recipes: dict[str, dict],
+    slot_names: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     attrs = m.get("attributes", {}) if isinstance(m, dict) else {}
     rels = m.get("relationships", {}) or {}
@@ -205,7 +208,8 @@ def _enrich_meal(
         "note": attrs.get("note"),
         "date": _meal_when(attrs),
         "category_id": cat_id,
-        "category": cat_label or MEAL_CATEGORY_NAMES.get(str(cat_id or ""), "Other"),
+        "category": cat_label
+        or (slot_names or MEAL_CATEGORY_NAMES).get(str(cat_id or ""), "Other"),
         "recipe_id": recipe_id,
         "recipe_title": recipe_title,
         "recipe_description": recipe_desc,
@@ -242,6 +246,37 @@ def _meal_entries(data: dict) -> list[dict]:
     if raw is None:
         return []
     return raw if isinstance(raw, list) else raw.get("data", []) or []
+
+
+def _meal_slots(data: dict) -> list[tuple[str, str]]:
+    """The frame's meal slots as ``(category_id, label)``, in the frame's order.
+
+    Skylight assigns different category IDs per account, so the slots come from
+    the frame itself (``get_meal_categories``, cached by the coordinator). The
+    well-known IDs in ``MEAL_CATEGORY_NAMES`` are only a fallback for when that
+    list couldn't be fetched, so a transient failure never blanks the sensors.
+    """
+    raw = (data or {}).get("meal_categories")
+    rows: list[tuple[int, str, str]] = []
+    if isinstance(raw, dict):
+        for cat in raw.get("data", []) or []:
+            if not isinstance(cat, dict):
+                continue
+            cid = str(cat.get("id") or "")
+            attrs = cat.get("attributes", {}) or {}
+            label = str(attrs.get("label") or "").strip()
+            if cid and label:
+                position = attrs.get("position")
+                rows.append((position if isinstance(position, int) else 99, cid, label))
+    if not rows:
+        return list(MEAL_CATEGORY_NAMES.items())
+    rows.sort()
+    return [(cid, label) for _, cid, label in rows]
+
+
+def _meal_slot_names(data: dict) -> dict[str, str]:
+    """``{category_id: label}`` for the frame's meal slots."""
+    return dict(_meal_slots(data))
 
 
 def _chore_assignee_id(c: dict) -> str | None:
@@ -488,15 +523,16 @@ class SkylightAllMealsSensor(_SkylightBaseSensor):
     def extra_state_attributes(self) -> dict[str, Any]:
         rows = self._rows()
         cats, recipes = _meal_included_maps(self.coordinator.data or {})
-        by_slot: dict[str, int] = {name: 0 for name in MEAL_CATEGORY_NAMES.values()}
+        slot_names = _meal_slot_names(self.coordinator.data or {})
+        by_slot: dict[str, int] = {label: 0 for label in slot_names.values()}
         by_date: dict[str, int] = {}
         meals: list[dict[str, Any]] = []
         for m, dates in rows:
-            slot = MEAL_CATEGORY_NAMES.get(_meal_category_id(m) or "", "Other")
+            slot = slot_names.get(_meal_category_id(m) or "", "Other")
             by_slot[slot] = by_slot.get(slot, 0) + 1
             for d in dates:
                 by_date[d] = by_date.get(d, 0) + 1
-            entry = _enrich_meal(m, cats, recipes)
+            entry = _enrich_meal(m, cats, recipes, slot_names)
             entry["dates"] = dates
             meals.append(entry)
         return {
@@ -531,13 +567,14 @@ class SkylightMealsTodaySensor(_SkylightBaseSensor):
     def extra_state_attributes(self) -> dict[str, Any]:
         meals = self._today_meals()
         cats, recipes = _meal_included_maps(self.coordinator.data or {})
-        by_slot: dict[str, int] = {name: 0 for name in MEAL_CATEGORY_NAMES.values()}
+        slot_names = _meal_slot_names(self.coordinator.data or {})
+        by_slot: dict[str, int] = {label: 0 for label in slot_names.values()}
         for m in meals:
             cat_id = _meal_category_id(m)
-            slot = MEAL_CATEGORY_NAMES.get(cat_id or "", "Other")
+            slot = slot_names.get(cat_id or "", "Other")
             by_slot[slot] = by_slot.get(slot, 0) + 1
         return {
-            "meals": [_enrich_meal(m, cats, recipes) for m in meals],
+            "meals": [_enrich_meal(m, cats, recipes, slot_names) for m in meals],
             "by_slot": by_slot,
         }
 
@@ -584,9 +621,13 @@ class SkylightMealSlotSensor(_SkylightBaseSensor):
     def extra_state_attributes(self) -> dict[str, Any]:
         meals = self._slot_meals()
         cats, recipes = _meal_included_maps(self.coordinator.data or {})
+        slot_names = _meal_slot_names(self.coordinator.data or {})
         return {
+            # The frame's own ID for this slot — what `meal_category_id` wants
+            # in `plan_meal` and `create_recipe`. IDs differ per account.
+            "category_id": self._category_id,
             "count": len(meals),
-            "meals": [_enrich_meal(m, cats, recipes) for m in meals],
+            "meals": [_enrich_meal(m, cats, recipes, slot_names) for m in meals],
         }
 
 

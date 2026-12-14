@@ -161,7 +161,7 @@ Entity IDs are built from your frame's name and each family member's name. The e
 | `sensor.<person>_chores_today` | Number of chores for that person | Same `chores[]` as above, for that person only |
 | `sensor.<frame>_meals_today` | Number of meals | `meals[]` (id, summary, category, recipe_title, recipe_description, note, recurrence_rrule, instances) and `by_slot` |
 | `sensor.<frame>_all_meals` | Number of meals this week | `meals[]` (same fields as `meals_today` plus `dates[]`, the in-window occurrence dates) and `by_slot`, `by_date` |
-| `sensor.<frame>_breakfast_today`, `_lunch_today`, `_dinner_today`, `_snack_today` | Meal names separated by commas, or `none` | Full details in `meals[]` |
+| `sensor.<frame>_breakfast_today`, `_lunch_today`, `_dinner_today`, `_snack_today` | Meal names separated by commas, or `none` | `category_id` (this slot's ID on your frame — what `meal_category_id` wants in `plan_meal` and `create_recipe`; IDs differ per account) and full details in `meals[]` |
 | `sensor.<person>_stars` | Current star balance | One per family member |
 | `sensor.<frame>_task_box` | Number of items | `items[]`: reusable chore templates the frame picks from when adding a chore (summary, emoji, reward_points, routine) |
 | `image.<frame>_latest_photo` | Most recent photo | Skylight only returns photos sent by the account you signed in with, not photos other people sent to the same frame. |
@@ -383,14 +383,14 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 
 **Who can run them.** When a signed-in Home Assistant user runs an action (from Developer Tools, a dashboard button and so on), that user needs control of the frame's calendar entity, and `upload_media` also needs an administrator. Calls with no user attached, such as most automations, are allowed.
 
-**Finding IDs.** Family member `category_id`s, meal slot `meal_category_id`s and `recipe_id`s are in the sensor attributes above. For example, `sensor.<frame>_chores_today` lists each chore's `assignee_id`, and `sensor.<frame>_meals_today` shows each meal's recipe and slot. A list's `list_id` is the last part of the matching todo entity's unique ID.
+**Finding IDs.** Family member `category_id`s, meal slot `meal_category_id`s and `recipe_id`s are in the sensor attributes above. For example, `sensor.<frame>_chores_today` lists each chore's `assignee_id`, and `sensor.<frame>_meals_today` shows each meal's recipe and slot. Meal slot IDs differ per account, so don't copy one from another household: each Breakfast/Lunch/Dinner/Snack sensor shows its own as `category_id`. A list's `list_id` is the last part of the matching todo entity's unique ID.
 
 ```yaml
 # Plan Tuesday's dinner and send the ingredients to the grocery list
 - action: skylight.plan_meal
   data:
     date: "2026-09-01"
-    meal_category_id: "9115872"
+    meal_category_id: "1234567"   # your frame's Dinner slot — the Dinner sensor's category_id
     recipe_id: "1234567"
 - action: skylight.add_recipe_to_grocery_list
   data:
