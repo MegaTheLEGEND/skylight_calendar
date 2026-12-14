@@ -1081,7 +1081,10 @@ class SkylightAPI:
         key = f"{prefix}/{_uuid.uuid4()}.{ext}"
         s3_url = f"https://{bucket}.s3.{region}.amazonaws.com/{key}?x-id=PutObject"
 
-        put_headers = _sigv4_sign(
+        # SHA-256 of the complete body is CPU-bound: sign it off the event loop
+        # so a large video on slow hardware can't hold up Home Assistant.
+        put_headers = await asyncio.to_thread(
+            _sigv4_sign,
             "PUT",
             s3_url,
             headers={"Content-Type": content_type},
