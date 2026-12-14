@@ -465,7 +465,7 @@
         },
         "meal_category_id": {
           "name": "Meal slot ID",
-          "description": "Meal category ID (breakfast, lunch, dinner, snack) this recipe belongs to."
+          "description": "Meal category ID for the slot this recipe belongs to. IDs differ per account: each Breakfast/Lunch/Dinner/Snack sensor shows its own as `category_id`."
         },
         "frame_id": {
           "name": "Frame ID",
@@ -483,7 +483,7 @@
         },
         "meal_category_id": {
           "name": "Meal slot ID",
-          "description": "Meal category ID for the slot to fill."
+          "description": "Meal category ID for the slot to fill. IDs differ per account: each Breakfast/Lunch/Dinner/Snack sensor shows its own as `category_id`."
         },
         "recipe_id": {
           "name": "Recipe ID",

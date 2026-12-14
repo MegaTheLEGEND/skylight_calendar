@@ -386,7 +386,10 @@ class SkylightAPI:
             new_access = data.get("access_token")
             new_refresh = data.get("refresh_token", self._refresh_token)
             if not new_access:
-                raise SkylightAuthError(f"OAuth refresh: no access_token in response: {data}")
+                raise SkylightAuthError(
+                    "OAuth refresh: no access_token in response "
+                    f"(keys: {sorted(data) if isinstance(data, dict) else type(data).__name__})"
+                )
 
             self._access_token = new_access
             self._refresh_token = new_refresh
@@ -1156,7 +1159,10 @@ async def exchange_refresh_token(
             raise SkylightAuthError(f"Refresh exchange failed ({resp.status}): {text[:200]}")
         data = _json.loads(text)
     if not data.get("access_token"):
-        raise SkylightAuthError(f"Refresh exchange: no access_token: {data}")
+        raise SkylightAuthError(
+            "Refresh exchange: no access_token "
+            f"(keys: {sorted(data) if isinstance(data, dict) else type(data).__name__})"
+        )
     return {
         "access_token": data["access_token"],
         "refresh_token": data.get("refresh_token", refresh_token),
@@ -1212,7 +1218,11 @@ async def exchange_authorization_code(
             )
         data = _json.loads(text)
     if not data.get("access_token") or not data.get("refresh_token"):
-        raise SkylightAuthError(f"Code exchange: missing tokens: {data}")
+        # Keys only: a partial response can contain a live token.
+        raise SkylightAuthError(
+            "Code exchange: missing tokens "
+            f"(keys: {sorted(data) if isinstance(data, dict) else type(data).__name__})"
+        )
     return {
         "access_token": data["access_token"],
         "refresh_token": data["refresh_token"],
