@@ -247,6 +247,15 @@ _ALLOWED_EXTS = {
     "mp4", "mov", "m4v",
 }
 
+
+class UploadPathNotAllowed(Exception):
+    """Raised inside the upload executor job when the path fails the allowlist.
+
+    It is a plain exception so the job stays free of Home Assistant types and
+    the caller translates it into a HomeAssistantError with user-facing advice.
+    """
+
+
 # Every service accepts an optional frame_id; it's only required when more than
 # one frame is configured.
 _FRAME_ID_FIELD = {vol.Optional("frame_id"): vol.All(str, vol.Length(min=1))}
@@ -1263,21 +1272,17 @@ def _async_register_services(hass: HomeAssistant) -> None:
         api: SkylightAPI = entry_data["api"]
         frame_id: str = entry_data["frame_id"]
 
-        # Validate + read the file. The allowlist check is string logic — cheap
-        # and first, so a disallowed path never gets stat'ed at all. The
-        # existence check IS a filesystem stat: keep it off the event loop in
-        # the executor, together with the read itself.
+        # Three things here touch the filesystem — the allowlist check
+        # (hass.config.is_allowed_path does Path.exists() and resolve()), the
+        # existence stat and the read — so all three run inside the executor
+        # job below, in that order: a disallowed path is refused before it is
+        # ever stat'ed. Path(), expanduser() and suffix are cheap.
         path = Path(file_path).expanduser()
 
-        # Enforce allowlist_external_dirs so users can't sneak arbitrary reads.
-        if not hass.config.is_allowed_path(str(path)):
-            raise HomeAssistantError(
-                f"{path} is not under an allowlist_external_dirs entry. "
-                "Add its parent to `homeassistant.allowlist_external_dirs` in "
-                "configuration.yaml, or drop the file into /config."
-            )
-
         def _read_upload() -> bytes:
+            # Enforce allowlist_external_dirs so users can't sneak arbitrary reads.
+            if not hass.config.is_allowed_path(str(path)):
+                raise UploadPathNotAllowed(str(path))
             if not path.is_file():
                 raise FileNotFoundError(f"File not found: {path}")
             return path.read_bytes()
@@ -1290,11 +1295,20 @@ def _async_register_services(hass: HomeAssistant) -> None:
             )
         content_type = mimetypes.guess_type(str(path))[0] or f"image/{ext}"
 
-        # Stat + read off the event loop.
+        # Allowlist check + stat + read, all off the event loop.
         try:
             file_data = await hass.async_add_executor_job(_read_upload)
         except FileNotFoundError as err:
             raise HomeAssistantError(str(err)) from err
+        except UploadPathNotAllowed as err:
+            raise HomeAssistantError(
+                f"{err} is not under a path Home Assistant is allowed to read. "
+                "Put the file in /config/www or your media folder (/media, or "
+                "/config/media on Core), or add its folder to "
+                "homeassistant.allowlist_external_dirs in configuration.yaml."
+            ) from err
+        except OSError as err:
+            raise HomeAssistantError(f"Could not read {path}: {err}") from err
 
         _LOGGER.info(
             "Skylight upload_media: uploading %s (%d bytes, %s) to frame %s",

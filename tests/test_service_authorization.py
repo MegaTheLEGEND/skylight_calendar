@@ -57,7 +57,9 @@ def load_exact_nodes():
     function_names = {'_resolve_entry', '_resolve_assignees', '_async_authorize_frame_write', '_make_write_handler', '_async_register_services', '_event_window', '_create_event', '_update_event', '_delete_event', '_get_events', '_event_category_ids', '_source_calendar_list', '_resolve_calendar', '_calendar_target', '_get_calendars', '_get_rewards', '_reward_category_id', '_create_chore', '_update_chore', '_complete_chore', '_create_task', '_create_list', '_delete_list', '_delete_chore', '_create_reward', '_redeem_reward', '_star_recipients', '_add_stars', '_remove_stars', '_create_recipe', '_plan_meal', '_add_recipe_to_grocery', '_delete_photo', '_get_photos'}
     nodes = []
     for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in function_names:
+        if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in function_names) or (
+            isinstance(node, ast.ClassDef) and node.name == 'UploadPathNotAllowed'
+        ):
             nodes.append(node)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -74,7 +76,7 @@ def load_exact_nodes():
 
 
 class Rig:
-    def __init__(self, scope, *, uid='reader', active=True, admin=False, allowed=(), registry=True, two_frames=False):
+    def __init__(self, scope, *, uid='reader', active=True, admin=False, allowed=(), registry=True, two_frames=False, path_allowed=True, read_error=None, exists=True):
         self.log = []
         self.scope = dict(scope)
         self.uid = uid
@@ -103,19 +105,23 @@ class Rig:
         class FakePath:
             def __init__(self, value): log.append(('file', 'construct')); self.value = value
             def expanduser(self): log.append(('file', 'expand')); return self
-            def is_file(self): log.append(('file', 'stat')); return True
+            def is_file(self): log.append(('file', 'stat')); return exists
             @property
             def suffix(self): log.append(('file', 'suffix')); return '.jpg'
             @property
             def name(self): return 'fake.jpg'
             def __str__(self): return '/fake.jpg'
-            def read_bytes(self): log.append(('file', 'read')); return b'fake'
+            def read_bytes(self):
+                log.append(('file', 'read'))
+                if read_error is not None:
+                    raise read_error
+                return b'fake'
         class Services:
             def __init__(self): self.handlers = {}; self.schemas = {}
             def has_service(self, domain, name): return (domain, name) in self.handlers
             def async_register(self, domain, name, handler, schema, **_):
                 self.handlers[domain, name] = handler; self.schemas[domain, name] = schema
-        def allowed_path(path): log.append(('file', 'allowlist')); return True
+        def allowed_path(path): log.append(('file', 'allowlist')); return path_allowed
         async def executor(fn): log.append(('executor',)); return fn()
         entry = lambda frame: {'frame_id': frame, 'api': API(), 'calendar_coordinator': Coordinator(), 'sensor_coordinator': Coordinator(), 'lists_coordinator': Coordinator(), 'photos_coordinator': Coordinator()}
         entries = {'a': entry('frame_a')}
@@ -164,6 +170,50 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(assignments), 1)
         key = eval(compile(ast.Expression(assignments[0].value), '<actual calendar.py>', 'eval'), {'frame_id':'frame_a'})
         self.assertEqual(key, 'skylight_frame_a_calendar')
+
+
+class UploadPathPolicyTests(unittest.IsolatedAsyncioTestCase):
+    """The upload allowlist check runs inside the executor job, before any
+    stat or read, and its rejection names the real allowed locations."""
+    @classmethod
+    def setUpClass(cls):
+        cls.scope = load_exact_nodes()
+
+    async def test_disallowed_path_is_refused_before_any_stat_or_read(self):
+        rig = Rig(self.scope, uid='owner', admin=True, path_allowed=False)
+        with self.assertRaises(HomeAssistantError) as ctx:
+            await rig.call('upload_media')
+        self.assertIn('allowlist_external_dirs', str(ctx.exception))
+        self.assertIn('/config/www', str(ctx.exception))
+        file_steps = [x[1] for x in rig.log if x[0] == 'file' and x[1] in ('allowlist', 'stat', 'read')]
+        self.assertEqual(file_steps, ['allowlist'])
+        self.assertFalse(any(x[0] == 'api' for x in rig.log), rig.log)
+
+    async def test_allowed_path_checks_then_reads_then_uploads(self):
+        rig = Rig(self.scope, uid='owner', admin=True)
+        await rig.call('upload_media')
+        file_steps = [x[1] for x in rig.log if x[0] == 'file' and x[1] in ('allowlist', 'stat', 'read')]
+        self.assertEqual(file_steps, ['allowlist', 'stat', 'read'])
+        # Execution-order witness: the allowlist check happens after the job
+        # is handed to the executor, i.e. inside the job, not before it.
+        self.assertLess(rig.log.index(('executor',)), rig.log.index(('file', 'allowlist')))
+        self.assertIn('upload_media', [x[1] for x in rig.log if x[0] == 'api'])
+
+    async def test_a_missing_file_is_a_home_assistant_error_not_a_traceback(self):
+        rig = Rig(self.scope, uid='owner', admin=True, exists=False)
+        with self.assertRaises(HomeAssistantError) as ctx:
+            await rig.call('upload_media')
+        self.assertIn('File not found', str(ctx.exception))
+        self.assertNotIn(('file', 'read'), rig.log)
+        self.assertFalse(any(x[0] == 'api' for x in rig.log), rig.log)
+
+    async def test_an_unreadable_file_is_a_home_assistant_error_not_a_traceback(self):
+        rig = Rig(self.scope, uid='owner', admin=True, read_error=PermissionError(13, 'Permission denied'))
+        with self.assertRaises(HomeAssistantError) as ctx:
+            await rig.call('upload_media')
+        self.assertIn('Could not read', str(ctx.exception))
+        self.assertIn('Permission denied', str(ctx.exception))
+        self.assertFalse(any(x[0] == 'api' for x in rig.log), rig.log)
 
 
 
