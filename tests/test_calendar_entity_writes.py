@@ -16,6 +16,7 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace as NS
+from zoneinfo import ZoneInfo
 
 from test_write_error_translation import load_raise_write_error
 
@@ -39,7 +40,7 @@ class SkylightAuthError(Exception):
 def load_write_path():
     """Compile _wire_datetime, _to_skylight_fields and async_create_event without Home Assistant."""
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in {"_wire_datetime", "_to_skylight_fields"}]
+    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in {"_wire_datetime", "_localize", "_to_skylight_fields"}]
     for cls in tree.body:
         if isinstance(cls, ast.ClassDef) and cls.name == "_SkylightCalendarBase":
             for item in cls.body:
@@ -50,7 +51,8 @@ def load_write_path():
     scope = {"date": date, "datetime": datetime, "Mapping": dict, "Any": object,
              "HomeAssistantError": HomeAssistantError, "SkylightAPIError": SkylightAPIError,
              "SkylightAuthError": SkylightAuthError,
-             "raise_write_error": load_raise_write_error(HomeAssistantError)}
+             "raise_write_error": load_raise_write_error(HomeAssistantError),
+             "dt_util": NS(as_local=lambda v: v.replace(tzinfo=ZoneInfo("America/Chicago")) if v.tzinfo is None else v)}
     exec(compile(module, str(SOURCE), "exec"), scope)
     return scope
 

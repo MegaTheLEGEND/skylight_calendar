@@ -206,6 +206,18 @@ def _wire_datetime(value: date | datetime) -> str:
     return value.isoformat()
 
 
+def _localize(value: date | datetime) -> date | datetime:
+    """A naive datetime is Home Assistant local time, as ``dt_util.as_local`` reads it.
+
+    Serialised bare it would carry no offset and Skylight would place it in
+    the frame's own zone; with the offset it means what the caller wrote.
+    Dates and aware datetimes pass through untouched.
+    """
+    if isinstance(value, datetime) and value.tzinfo is None:
+        return dt_util.as_local(value)
+    return value
+
+
 def _to_skylight_fields(data: Mapping[str, Any]) -> dict:
     """Map HA calendar service fields onto Skylight's flat event body.
 
@@ -217,6 +229,7 @@ def _to_skylight_fields(data: Mapping[str, Any]) -> dict:
     start = data.get("dtstart")
     end = data.get("dtend")
     if start is not None and end is not None:
+        start, end = _localize(start), _localize(end)
         # HA validates create/edit pairs at its service and websocket boundary
         # (same type, consistent timezone, end after start), but these entity
         # methods are also reachable without that layer, and Skylight accepts a
@@ -334,12 +347,22 @@ class _SkylightCalendarBase(
             )
             return cached
         seen = {ev.uid for ev in cached if ev.uid is not None}
+        # A feed row without an id can't be matched by uid; match it by what
+        # it says instead, or the same row shows twice when the polled and the
+        # live window overlap.
+        seen_unkeyed = {_unkeyed(ev) for ev in cached if ev.uid is None}
         merged = list(cached)
         for ev in _parse_events(raw, self._source_filter(), self._source_key()):
-            if ev.uid is None or ev.uid not in seen:
-                if ev.uid is not None:
-                    seen.add(ev.uid)
-                merged.append(ev)
+            if ev.uid is not None:
+                if ev.uid in seen:
+                    continue
+                seen.add(ev.uid)
+            else:
+                key = _unkeyed(ev)
+                if key in seen_unkeyed:
+                    continue
+                seen_unkeyed.add(key)
+            merged.append(ev)
         return merged
 
     # ── Writes ──────────────────────────────────────────────────────────
@@ -413,6 +436,17 @@ class _SkylightCalendarBase(
                 api_message=f"Skylight rejected the delete: {err}",
             )
         await self.coordinator.async_request_refresh()
+
+
+def _unkeyed(ev: CalendarEvent) -> tuple:
+    """Identity of an event that carries no uid: when it is and what it says."""
+    return (
+        _as_datetime(ev.start),
+        _as_datetime(ev.end),
+        ev.summary,
+        getattr(ev, "description", None) or "",
+        getattr(ev, "location", None) or "",
+    )
 
 
 def _reject_recurrence_range(recurrence_range: str | None) -> None:

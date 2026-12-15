@@ -67,7 +67,7 @@ def _start_of_local_day(day):
 def load():
     cal_tree = ast.parse(CAL.read_text(encoding="utf-8"))
     nodes = [n for n in cal_tree.body if isinstance(n, ast.FunctionDef)
-             and n.name in {"_parse_wire_datetime", "_as_datetime", "_to_all_day", "_parse_events"}]
+             and n.name in {"_parse_wire_datetime", "_as_datetime", "_to_all_day", "_parse_events", "_unkeyed"}]
     for cls in cal_tree.body:
         if isinstance(cls, ast.ClassDef) and cls.name == "_SkylightCalendarBase":
             nodes += [m for m in cls.body if isinstance(m, ast.AsyncFunctionDef)
