@@ -51,6 +51,20 @@ SCOPE = {
 }
 
 
+def _load_data_rows():
+    # the lists coordinator validates its collection through api._data_rows (0a1ff71);
+    # compile the real one against this file's stub error class so a success path
+    # in a later test cannot die with a NameError
+    tree = ast.parse((PKG / "api.py").read_text(encoding="utf-8"))
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_data_rows")
+    scope = dict(SCOPE)
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[fn], type_ignores=[])), str(PKG / "api.py"), "exec"), scope)  # noqa: S102
+    return scope["_data_rows"]
+
+
+SCOPE["_data_rows"] = _load_data_rows()
+
+
 def load_coord_update(source_name, class_name):
     tree = ast.parse((PKG / source_name).read_text(encoding="utf-8"))
     for cls in tree.body:

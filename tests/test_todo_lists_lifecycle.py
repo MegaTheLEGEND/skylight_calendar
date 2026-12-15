@@ -1,6 +1,6 @@
 """Todo-list entity lifecycle (the F7 pattern for lists): a deleted list's entity goes unavailable, a rename refreshes
 its name, and stale registry entries of lists that no longer exist are dropped at setup — found live 2026-12-15
-(`todo.slickfam_repro_s1_list` was a restored ghost after the S1 probe deleted its list)."""
+(`todo.<frame>_<list>` was a restored ghost after a probe deleted its list)."""
 from __future__ import annotations
 
 import ast
