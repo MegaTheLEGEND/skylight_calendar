@@ -71,23 +71,6 @@ class UnidentifiedEventMergeTests(unittest.TestCase):
         summaries = sorted(e.summary for e in merged)
         self.assertEqual(summaries, ["Another no-id", "Fresh", "No-id row", "Picked up"])
 
-    def test_id_less_rows_differing_only_in_their_rule_are_both_kept(self):
-        rig = Rig(api=None)
-        cached = [all_day(None, "2030-10-11", "2030-10-12", "Same text")]
-        cached[0].rrule = None
-        live = {"data": [{"attributes": {"starts_at": "2030-10-11", "ends_at": "2030-10-12", "all_day": True, "summary": "Same text", "recurring": True, "rrule": ["RRULE:FREQ=WEEKLY;BYDAY=SA"]}}]}
-
-        async def fetch(start, end):
-            return live
-
-        rig.coordinator.async_fetch_events = fetch
-        entity = rig.bind(rig.entity(cached))
-        import asyncio
-
-        merged = asyncio.run(entity._with_live_events(list(cached), datetime(2030, 10, 1), datetime(2030, 11, 1)))
-        self.assertEqual(len(merged), 2)
-        self.assertEqual(sorted(str(e.rrule) for e in merged), ["FREQ=WEEKLY;BYDAY=SA", "None"])
-
     def test_identified_events_still_merge_by_uid(self):
         rig = Rig(api=None)
         cached = [all_day("1", "2030-10-11", "2030-10-12", "Same uid, cached copy")]

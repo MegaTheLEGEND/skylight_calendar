@@ -602,16 +602,6 @@ data:
 response_variable: found
 ```
 
-### Repeating events
-
-Skylight stores a repeating event as one series and reports it as a single row — its first occurrence inside the polled range plus the rule — so a weekly event used to show up once in a 74-day window. The integration now generates the occurrences from the rule for the days you're looking at (daily, weekly, monthly and yearly rules, with intervals, weekdays and an end date; up to a year of occurrences per event per view).
-
-Editing follows how Skylight stores the series:
-
-- **All events** changes or deletes the whole series, exactly as Skylight does.
-- **This event only** and **this and following** are refused with a message, rather than silently changing every occurrence — Skylight has no per-occurrence exceptions. Delete and recreate the event if you need a one-off change.
-- An edit that HA doesn't mark as recurring (the series row itself, or an automation calling `calendar.update_event`) changes the whole series, as it always has.
-
 ### Reading the meal plan for a date range
 
 The `All meals` sensor covers the week ahead; `skylight.get_meals` answers any range with the same rows (`slot`, `dates`, `recipe_title`, `note`), plus `by_slot` and `by_date` counts. `slot` filters by the frame's own label, case-insensitively.
@@ -644,7 +634,6 @@ data:
 | **Skylight** isn't listed in **Add Integration** | Restart Home Assistant after installing, then refresh the browser page. For a manual install, check that `custom_components/skylight/manifest.json` is directly inside the configuration folder, with no extra folder level (see [Manual installation](#option-b-manual-installation)). |
 | "Wrong email or password" | Check that the same email and password sign you in to the Skylight app. If you've forgotten the password, reset it from Skylight's sign-in page. |
 | A calendar I disconnected (or renamed) still shows | A source calendar the frame no longer lists goes **unavailable** on the next poll and its entity is removed when the integration next reloads; a calendar that comes back reuses the same entity. A renamed calendar keeps its entity id and shows the new name after the next poll. |
-| A repeating event shows only once | Skylight returns a repeating event as one row with its rule; see [Repeating events](#repeating-events). |
 | Setup shows a link and asks for a code | Signing in directly didn't work (Skylight may have changed its page). Follow the steps on screen, and please [open an issue](https://github.com/MegaTheLEGEND/skylight_calendar/issues) with the warning from **Settings → System → Logs**. |
 | Browser sign-in keeps returning to the sign-in page | Try another browser or a private window, or clear cookies for `ourskylight.com`. |
 | Calendar shows no events | Events are polled 14 days back to 60 days ahead; other dates are fetched when you view them. If that fetch fails (Skylight unreachable), only the polled range is shown and the log says `showing the polled window only`. |

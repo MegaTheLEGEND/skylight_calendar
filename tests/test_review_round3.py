@@ -5,79 +5,18 @@ import ast
 import asyncio
 import logging
 import unittest
-from datetime import date, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace as NS
+from zoneinfo import ZoneInfo
 
+import fake_skylight_auth as fake_mod
 import test_password_login as pwd
 from test_calendar_entity_writes import load_write_path
 from test_calendar_live_window import FakeAPI, Rig
-from test_calendar_recurrence import (
-    CHICAGO,
-    CalendarEvent,
-    load,
-)
 
 PKG = Path(__file__).resolve().parents[1] / "custom_components/skylight"
-
-
-class RruleFixTests(unittest.TestCase):
-    def setUp(self):
-        self.scope = load()
-        self.parse = self.scope["_parse_rrule"]
-        self.occ = lambda *a, **k: list(self.scope["_occurrences"](*a, **k))
-
-    def test_weekly_without_byday_is_the_anchors_weekday(self):
-        # RFC 5545: no BYDAY ⇒ the same weekday as DTSTART — not every day
-        rule = self.parse("FREQ=WEEKLY")
-        anchor = datetime(2027, 1, 18, 8, 30, tzinfo=CHICAGO)  # a Monday
-        got = [s for s, _ in self.occ(anchor, anchor + timedelta(minutes=30), rule, datetime(2027, 2, 1, tzinfo=CHICAGO))]
-        self.assertEqual([s.strftime("%a %m-%d") for s in got], ["Mon 01-18", "Mon 01-25"])
-        every_other = self.parse("FREQ=WEEKLY;INTERVAL=2")
-        self.assertEqual([s.strftime("%m-%d") for s, _ in self.occ(anchor, anchor, every_other, datetime(2027, 2, 15, tzinfo=CHICAGO))], ["01-18", "02-01"])
-
-    def test_all_day_series_with_a_utc_datetime_until(self):
-        # Outlook writes UNTIL=...T000000Z for all-day events; this used to be a raw TypeError
-        rule = self.parse("FREQ=WEEKLY;UNTIL=20270131T000000Z")
-        anchor = date(2027, 1, 16)
-        got = self.occ(anchor, date(2027, 1, 17), rule, date(2027, 3, 1))
-        self.assertEqual([s for s, _ in got], [date(2027, 1, 16), date(2027, 1, 23), date(2027, 1, 30)])
-        naive_until = self.parse("FREQ=WEEKLY;UNTIL=20270131T000000")
-        self.assertEqual(len(self.occ(anchor, date(2027, 1, 17), naive_until, date(2027, 3, 1))), 3)
-
-    def test_datetime_until_is_inclusive_to_the_second(self):
-        anchor = datetime(2027, 1, 18, 8, 30, tzinfo=CHICAGO)  # 14:30Z
-        exact = self.parse("FREQ=WEEKLY;UNTIL=20270125T143000Z")  # == the Jan 25 occurrence start
-        self.assertEqual([s.day for s, _ in self.occ(anchor, anchor + timedelta(minutes=30), exact, datetime(2027, 3, 1, tzinfo=CHICAGO))], [18, 25])
-        just_before = self.parse("FREQ=WEEKLY;UNTIL=20270125T142959Z")
-        self.assertEqual([s.day for s, _ in self.occ(anchor, anchor + timedelta(minutes=30), just_before, datetime(2027, 3, 1, tzinfo=CHICAGO))], [18])
-
-    def test_byday_straddling_the_week_start_with_interval_two(self):
-        anchor = datetime(2027, 1, 16, 9, 0, tzinfo=CHICAGO)  # a Saturday
-        horizon = datetime(2027, 2, 2, tzinfo=CHICAGO)
-        wkst_mo = self.parse("FREQ=WEEKLY;WKST=MO;INTERVAL=2;BYDAY=SA,SU")
-        # weeks run Mon..Sun from the anchor week (Jan 11): Jan 16+17, then Jan 30+31
-        self.assertEqual([s.strftime("%m-%d") for s, _ in self.occ(anchor, anchor, wkst_mo, horizon)], ["01-16", "01-17", "01-30", "01-31"])
-        wkst_su = self.parse("FREQ=WEEKLY;WKST=SU;INTERVAL=2;BYDAY=SA,SU")
-        # weeks run Sun..Sat from Jan 10: Sat Jan 16 alone (Sun 17 is next week), then Sun Jan 24 + Sat Jan 30
-        self.assertEqual([s.strftime("%m-%d") for s, _ in self.occ(anchor, anchor, wkst_su, horizon)], ["01-16", "01-24", "01-30"])
-
-    def test_a_far_future_view_still_shows_a_long_daily_series(self):
-        # the 366 cap must be spent on the view, not on the year before it
-        anchor = datetime(2027, 1, 1, 8, 0, tzinfo=CHICAGO)
-        rule = self.parse("FREQ=DAILY")
-        ev = CalendarEvent(start=anchor, end=anchor + timedelta(hours=1), summary="Pills", uid="1", rrule="FREQ=DAILY")
-        out = self.scope["_expand_event"](ev, rule, datetime(2028, 1, 20, tzinfo=CHICAGO), datetime(2028, 2, 20, tzinfo=CHICAGO))
-        # Jan 20 .. Feb 19: a Feb 20 08:00 start is not inside a view that ends Feb 20 00:00
-        self.assertEqual(len(out), 31)
-        self.assertEqual(out[0].start.strftime("%Y-%m-%d"), "2028-01-20")
-
-    def test_next_occurrence_far_ahead_of_the_anchor(self):
-        anchor = datetime(2027, 1, 1, 8, 0, tzinfo=CHICAGO)
-        rule = self.parse("FREQ=DAILY")
-        ev = CalendarEvent(start=anchor, end=anchor + timedelta(hours=1), summary="Pills", uid="1", rrule="FREQ=DAILY")
-        nxt = self.scope["_next_occurrence"](ev, rule, datetime(2028, 1, 20, 12, 0, tzinfo=CHICAGO))
-        self.assertEqual(nxt.start.strftime("%Y-%m-%d"), "2028-01-21")
+CHICAGO = ZoneInfo("America/Chicago")
 
 
 class PartialNaivePatchTests(unittest.TestCase):
@@ -219,46 +158,9 @@ class ChallengeFormChoiceTests(pwd.MfaFlowTests):
         self.assertIn(("POST", "/auth/mfa_challenge"), self.fake.log)
 
 
-import fake_skylight_auth as fake_mod
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class RoundTwoFixTests(unittest.TestCase):
-    """Round 2 of the #68 review: the all-day UNTIL zone shift, the view-end slot, the mfa error hand-off."""
-
-    def setUp(self):
-        self.scope = load()
-        # a faithful as_local: the fix must not depend on which zone the host runs in
-        faithful = dict(vars(self.scope["dt_util"]))
-        faithful["as_local"] = lambda v: v.astimezone(CHICAGO)
-        self.scope["dt_util"] = NS(**faithful)
-        self.parse = self.scope["_parse_rrule"]
-        self.occ = lambda *a, **k: list(self.scope["_occurrences"](*a, **k))
-
-    def test_an_all_day_utc_until_keeps_its_own_calendar_date_west_of_utc(self):
-        # ...T000000Z read in CST is the previous evening: the series must not lose its last day
-        daily = self.parse("FREQ=DAILY;UNTIL=20270116T000000Z")
-        self.assertEqual([s for s, _ in self.occ(date(2027, 1, 16), date(2027, 1, 17), daily, date(2027, 2, 1))], [date(2027, 1, 16)])
-        sundays = self.parse("FREQ=WEEKLY;BYDAY=SU;UNTIL=20270131T000000Z")
-        self.assertEqual([s for s, _ in self.occ(date(2027, 1, 17), date(2027, 1, 18), sundays, date(2027, 2, 10))], [date(2027, 1, 17), date(2027, 1, 24), date(2027, 1, 31)])
-        naive_form = self.parse("FREQ=WEEKLY;BYDAY=SU;UNTIL=20270131T000000")
-        self.assertEqual(len(self.occ(date(2027, 1, 17), date(2027, 1, 18), naive_form, date(2027, 2, 10))), 3)
-        bare = self.parse("FREQ=WEEKLY;BYDAY=SU;UNTIL=20270131")
-        self.assertEqual(len(self.occ(date(2027, 1, 17), date(2027, 1, 18), bare, date(2027, 2, 10))), 3)
-
-    def test_all_day_until_equal_to_the_anchor_keeps_that_one_day(self):
-        rule = self.parse("FREQ=DAILY;UNTIL=20270116T000000Z")
-        ev = CalendarEvent(start=date(2027, 1, 16), end=date(2027, 1, 17), summary="One", uid="1", rrule="FREQ=DAILY;UNTIL=20270116T000000Z")
-        out = self.scope["_expand_event"](ev, rule, datetime(2027, 1, 1, tzinfo=CHICAGO), datetime(2027, 2, 1, tzinfo=CHICAGO))
-        self.assertEqual([e.start for e in out], [date(2027, 1, 16)])
-
-    def test_an_occurrence_starting_exactly_at_the_view_end_is_not_a_slot(self):
-        rule = self.parse("FREQ=DAILY")
-        ev = CalendarEvent(start=date(2027, 1, 20), end=date(2027, 1, 21), summary="Daily", uid="1", rrule="FREQ=DAILY")
-        out = self.scope["_expand_event"](ev, rule, datetime(2027, 1, 20, tzinfo=CHICAGO), datetime(2027, 1, 27, tzinfo=CHICAGO))
-        self.assertEqual([e.start for e in out], [date(2027, 1, 20) + timedelta(days=i) for i in range(7)])
 
 
 class MfaFinishErrorHandoffTests(unittest.IsolatedAsyncioTestCase):
