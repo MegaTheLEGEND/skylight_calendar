@@ -148,6 +148,20 @@ class SkylightAPIError(Exception):
     record id is refused (see ``_id`` and ``_PATH_RE``)."""
 
 
+def _parse_json(text: str, what: str) -> Any:
+    """Parse a 200 body, turning a non-JSON body into ``SkylightAPIError``.
+
+    A 200 is not proof of JSON: captive portals, maintenance pages and WAF
+    interstitials answer 200 with HTML. Callers map ``SkylightAPIError`` to a
+    ``HomeAssistantError``; a bare ``ValueError`` would reach the log as a
+    traceback instead.
+    """
+    try:
+        return _json.loads(text)
+    except ValueError as err:
+        raise SkylightAPIError(f"{what} → 200 with a non-JSON body: {text[:80]!r}") from err
+
+
 def auth_error_message(action: str) -> str:
     """User-facing message for an auth failure while doing ``action``."""
     return (
@@ -331,7 +345,7 @@ class SkylightAPI:
             if resp.status == 304 and cache_key is not None:
                 cached = self._etags.get(cache_key)
                 if cached is not None:
-                    return _json.loads(cached[1]) if cached[1] else {}
+                    return _parse_json(cached[1], f"{method} {path} (cached)") if cached[1] else {}
                 # Server said "unchanged" but we have nothing to show for it;
                 # drop the validator and let the caller retry cleanly.
                 _LOGGER.debug("Skylight 304 on %s with no cached body", path)
@@ -370,6 +384,12 @@ class SkylightAPI:
                     f"{method} {path} → {resp.status}: {text[:200]}{detail}"
                 )
             text = await resp.text()
+            if not text:
+                return {}
+            # Parse BEFORE caching: a 200 with a non-JSON body (captive portal,
+            # maintenance page, WAF interstitial) must not poison the ETag
+            # cache for the next 304. Statuses lie; bodies tell.
+            result = _parse_json(text, f"{method} {path}")
             if cache_key is not None and (etag := resp.headers.get("ETag")):
                 # Bound the cache: calendar/chore windows shift daily, so keys
                 # accumulate slowly. Clearing wholesale is fine — worst case is
@@ -377,9 +397,7 @@ class SkylightAPI:
                 if len(self._etags) >= 64:
                     self._etags.clear()
                 self._etags[cache_key] = (etag, text)
-            if not text:
-                return {}
-            return _json.loads(text)
+            return result
 
     async def _refresh_access_token(self, stale_token: str | None = None) -> None:
         async with self._refresh_lock:
@@ -418,7 +436,18 @@ class SkylightAPI:
                         raise SkylightAuthError(
                             f"OAuth refresh failed ({resp.status}): {body[:200]}"
                         )
-                    data = _json.loads(body)
+                    try:
+                        data = _json.loads(body)
+                    except ValueError as err:
+                        # A 200 that is not JSON (an HTML sign-in page, a
+                        # captive portal) is an auth failure, not a traceback.
+                        raise SkylightAuthError(
+                            f"OAuth refresh: non-JSON response ({body[:80]!r})"
+                        ) from err
+                    if not isinstance(data, dict):
+                        raise SkylightAuthError(
+                            f"OAuth refresh: unexpected response shape ({type(data).__name__})"
+                        )
             except (TimeoutError, aiohttp.ClientError) as err:
                 # A network failure while refreshing is not an auth failure —
                 # surface it as an API error so callers' mapped catches see it.
@@ -1164,10 +1193,21 @@ class SkylightAPI:
         import uuid as _uuid
 
         creds_resp = await self.get_cloud_upload_credentials()
-        creds = creds_resp["data"]["credentials"]
-        bucket = creds_resp["data"]["bucket"]
-        region = creds_resp["data"]["region"]
-        prefix = creds_resp["data"]["key_prefix"].rstrip("/")
+        try:
+            data = creds_resp["data"]
+            creds = data["credentials"]
+            bucket = data["bucket"]
+            region = data["region"]
+            prefix = data["key_prefix"].rstrip("/")
+            for key in ("access_key_id", "secret_access_key", "session_token"):
+                creds[key]
+        except (KeyError, TypeError) as err:
+            # A 200 with an unexpected shape must not surface as a bare
+            # KeyError/TypeError; name the call and what was missing.
+            raise SkylightAPIError(
+                f"GET /api/messages/cloud_upload_credentials → 200 but malformed "
+                f"({type(err).__name__}: {err}); cannot upload"
+            ) from err
         key = f"{prefix}/{_uuid.uuid4()}.{ext}"
         s3_url = f"https://{bucket}.s3.{region}.amazonaws.com/{key}?x-id=PutObject"
 
