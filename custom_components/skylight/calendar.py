@@ -271,12 +271,15 @@ def _occurrences(
     anchor_end: date | datetime,
     rule: Mapping[str, Any],
     window_end: date | datetime,
+    not_before: date | datetime | None = None,
 ):
     """Yield ``(start, end)`` per occurrence from the anchor through ``window_end``.
 
     The anchor is an occurrence itself. The local wall clock is stepped a day
     at a time and the tzinfo re-attached, so a series keeps its wall time
-    across DST changes; the duration is preserved.
+    across DST changes; the duration is preserved. Occurrences ending at or
+    before ``not_before`` are skipped without counting against the cap, so a
+    long-running daily series still fills a view far ahead of its anchor.
     """
     all_day = not isinstance(anchor_start, datetime)
     if all_day:
@@ -286,15 +289,23 @@ def _occurrences(
         tz = local.tzinfo
         wall, end_wall = local.replace(tzinfo=None), dt_util.as_local(anchor_end).replace(tzinfo=None)
     duration = end_wall - wall
-    weekdays = [_WEEKDAYS[d] for d in rule["byday"]]
+    # RFC 5545: WEEKLY without BYDAY repeats on the anchor's own weekday.
+    weekdays = [_WEEKDAYS[d] for d in rule["byday"]] or (
+        [wall.weekday()] if rule["freq"] == "WEEKLY" else []
+    )
     until = rule["until"]
     until_wall: date | datetime | None = None
     if isinstance(until, datetime):
-        until_wall = (until.astimezone(tz) if tz and until.tzinfo else until).replace(tzinfo=None) if until.tzinfo else until
+        if all_day:
+            # Real generators (Outlook) write ...T000000Z for all-day events.
+            until_wall = until.date() if until.tzinfo is None else dt_util.as_local(until).date()
+        else:
+            until_wall = (until.astimezone(tz) if tz and until.tzinfo else until).replace(tzinfo=None) if until.tzinfo else until
     elif until is not None:
         # A bare-date UNTIL covers its whole day.
         until_wall = until if all_day else datetime.combine(until, time.max)
     window_end_dt = _as_datetime(window_end)
+    not_before_dt = None if not_before is None else _as_datetime(not_before)
     produced = 0
     day = wall
     while produced < _MAX_OCCURRENCES:
@@ -305,6 +316,9 @@ def _occurrences(
             break
         if _day_matches(day, wall, rule, weekdays):
             end = day + duration if all_day else (day + duration).replace(tzinfo=tz)
+            if not_before_dt is not None and _as_datetime(end) <= not_before_dt:
+                day += timedelta(days=1)
+                continue
             yield start, end
             produced += 1
         day += timedelta(days=1)
@@ -320,10 +334,12 @@ def _expand_event(
     ``recurrence_id``, so HA can tell the two apart when the user edits one.
     """
     out: list[CalendarEvent] = []
-    for i, (start, end) in enumerate(_occurrences(ev.start, ev.end, rule, view_end)):
+    for start, end in _occurrences(ev.start, ev.end, rule, view_end, not_before=view_start):
         if _as_datetime(end) <= _as_datetime(view_start):
             continue
-        if i == 0:
+        if (start, end) == (ev.start, ev.end):
+            # The anchor row itself (found by value: occurrences before the
+            # view are skipped, so position says nothing).
             out.append(ev)
         else:
             out.append(_dc_replace(ev, start=start, end=end, recurrence_id=start.isoformat()))
@@ -335,9 +351,11 @@ def _expand_event(
 def _next_occurrence(ev: CalendarEvent, rule: Mapping[str, Any], now: datetime) -> CalendarEvent | None:
     """The occurrence of a repeating event that is running or next."""
     horizon = _as_datetime(now) + timedelta(days=_MAX_OCCURRENCES)
-    for i, (start, end) in enumerate(_occurrences(ev.start, ev.end, rule, horizon)):
+    for start, end in _occurrences(ev.start, ev.end, rule, horizon, not_before=now):
         if _as_datetime(end) > _as_datetime(now):
-            return ev if i == 0 else _dc_replace(ev, start=start, end=end, recurrence_id=start.isoformat())
+            if (start, end) == (ev.start, ev.end):
+                return ev
+            return _dc_replace(ev, start=start, end=end, recurrence_id=start.isoformat())
     return None
 
 
@@ -419,8 +437,11 @@ def _to_skylight_fields(data: Mapping[str, Any]) -> dict:
     out: dict[str, Any] = {}
     start = data.get("dtstart")
     end = data.get("dtend")
+    # Localise each side on its own: this mapper also serves partial patches,
+    # and a lone naive dtstart must not go out without an offset either.
+    start = _localize(start) if start is not None else None
+    end = _localize(end) if end is not None else None
     if start is not None and end is not None:
-        start, end = _localize(start), _localize(end)
         # HA validates create/edit pairs at its service and websocket boundary
         # (same type, consistent timezone, end after start), but these entity
         # methods are also reachable without that layer, and Skylight accepts a
@@ -650,6 +671,7 @@ def _unkeyed(ev: CalendarEvent) -> tuple:
         ev.summary,
         getattr(ev, "description", None) or "",
         getattr(ev, "location", None) or "",
+        getattr(ev, "rrule", None) or "",
     )
 
 

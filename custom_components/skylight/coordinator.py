@@ -463,7 +463,7 @@ class SkylightFrameCoordinator(DataUpdateCoordinator):
         # the sensor going unknown until the next poll).
         try:
             result["plus_access"] = _plus_status(await self.api.get_plus_access())
-        except SkylightAPIError as err:
+        except (SkylightAPIError, SkylightAuthError) as err:
             _LOGGER.debug("plus_access fetch failed: %s", err)
         return result
 

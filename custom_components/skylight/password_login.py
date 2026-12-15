@@ -144,7 +144,9 @@ def _mfa_form(html: str, page_url: str) -> _Form | None:
     except ValueError:
         return None
     for form in parser.forms:
-        if form.method != "post" or "password" in form.types:
+        # It must have somewhere to type the code: a "resend code" form on the
+        # same page is not the challenge.
+        if form.method != "post" or "password" in form.types or _code_field(form) is None:
             continue
         try:
             path = _up.urlparse(form.action).path.lower()
