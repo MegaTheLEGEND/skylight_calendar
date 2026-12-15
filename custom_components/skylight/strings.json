@@ -294,6 +294,10 @@
         "reward_points": {
           "name": "Reward points",
           "description": "Optional star reward. Zero removes the reward; omit to preserve it."
+        },
+        "frame_id": {
+          "name": "Frame ID",
+          "description": "Target frame ID. Only required when multiple Skylight frames are configured. When omitted, the single configured frame is used."
         }
       }
     },
