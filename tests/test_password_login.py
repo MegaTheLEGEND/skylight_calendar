@@ -9,6 +9,7 @@ Run from the repository root: python -m unittest discover -s tests -v
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -306,4 +307,125 @@ class OriginPinTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(self.mod.SkylightLoginError):
             await self.sign_in()
         self.assertEqual([(m, b) for m, b, _, _ in self.fake.probe_log], [("POST", True)])  # hop 1 only
+
+
+
+
+class MfaFlowTests(unittest.IsolatedAsyncioTestCase):
+    """F3: an account with email verification asks for a code after the password."""
+
+    async def asyncSetUp(self):
+        self.mod = load_password_login()
+        self.fake = fake_mod.FakeSkylight()
+        self.fake.mfa = True
+        self.runner, self.base = await fake_mod.start(self.fake)
+        allow_fake_origin(self.mod)
+        self.verifier = "v" * 64
+        self.url = fake_mod.authorize_url(self.base, fake_mod.challenge_for(self.verifier))
+        self.session = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True))
+
+    async def asyncTearDown(self):
+        await self.session.close()
+        await self.runner.cleanup()
+
+    async def sign_in(self, mfa_code=None, session=None, password=fake_mod.PASSWORD):
+        kwargs = {} if mfa_code is None else {"mfa_code": mfa_code}
+        return await self.mod.async_fetch_authorization_code(
+            session or self.session, email=fake_mod.EMAIL, password=password,
+            authorize_url=self.url, redirect_uri=fake_mod.REDIRECT_URI, **kwargs,
+        )
+
+    async def exchange(self, code):
+        async with self.session.post(f"{self.base}/oauth/token", data={
+            "grant_type": "authorization_code", "code": code,
+            "redirect_uri": fake_mod.REDIRECT_URI, "code_verifier": self.verifier,
+        }) as resp:
+            return resp.status, await resp.json()
+
+    async def test_without_a_code_the_sign_in_stops_at_the_challenge(self):
+        self.assertTrue(issubclass(self.mod.SkylightMfaRequired, self.mod.SkylightLoginError))
+        with self.assertRaises(self.mod.SkylightMfaRequired):
+            await self.sign_in()
+        # the password was posted once; nothing was posted to the challenge
+        self.assertEqual([sorted(set(p) - {"_origin"}) for p in self.fake.posted],
+                         [["authenticity_token", "email", "password"]])
+        # ... and Skylight then showed the challenge page (302 → GET), which was not posted to
+        self.assertIn("GET /auth/mfa_challenge/new", [m + " " + p for m, p in self.fake.log])
+
+    async def test_with_the_code_it_finishes_without_repeating_the_password(self):
+        code = await self.sign_in(mfa_code=fake_mod.MFA_CODE)
+        self.assertEqual((await self.exchange(code))[0], 200)
+        challenge_posts = [p for p in self.fake.posted if "email_mfa_challenge[code]" in p]
+        self.assertEqual(len(challenge_posts), 1)
+        posted = challenge_posts[0]
+        self.assertEqual(posted["email_mfa_challenge[code]"], fake_mod.MFA_CODE)
+        self.assertNotIn("password", posted)
+        self.assertNotIn("email", posted)
+        self.assertEqual(posted["_origin"], self.base)
+
+    async def test_the_two_step_flow_posts_the_password_once_then_the_code(self):
+        # the config flow's shape: first call without a code, second call with it
+        with self.assertRaises(self.mod.SkylightMfaRequired):
+            await self.sign_in()
+        code = await self.sign_in(mfa_code=fake_mod.MFA_CODE, password="")
+        self.assertEqual((await self.exchange(code))[0], 200)
+        kinds = ["password" if "password" in p else "code" for p in self.fake.posted]
+        self.assertEqual(kinds, ["password", "code"])
+
+    async def test_a_wrong_code_is_reported_as_such(self):
+        with self.assertRaises(self.mod.SkylightInvalidMfaCode):
+            await self.sign_in(mfa_code="000000")
+        self.assertTrue(issubclass(self.mod.SkylightInvalidMfaCode, self.mod.SkylightLoginError))
+
+    async def test_the_challenge_form_is_pinned_to_skylights_host_too(self):
+        allow_fake_origin(self.mod)
+        other = fake_mod.OtherOrigin()
+        other_runner, other_base = await fake_mod.start_other(other)
+        try:
+            self.fake.mfa_action = f"{other_base}/steal"
+            with self.assertRaises(self.mod.SkylightLoginError) as ctx:
+                await self.sign_in(mfa_code=fake_mod.MFA_CODE)
+            self.assertIn("Refusing to post", str(ctx.exception))
+            self.assertEqual(other.log, [], "the other origin must never receive anything")
+        finally:
+            await other_runner.cleanup()
+
+    async def test_when_the_challenge_is_gone_the_password_is_not_resent(self):
+        # The cookie that carried the pending challenge is gone (new session):
+        # Skylight shows the sign-in form again. The code step must not post
+        # credentials it no longer has.
+        fresh = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True))
+        try:
+            with self.assertRaises(self.mod.SkylightLoginError) as ctx:
+                await self.sign_in(mfa_code=fake_mod.MFA_CODE, session=fresh, password="")
+            self.assertIn("again", str(ctx.exception))
+        finally:
+            await fresh.close()
+        self.assertEqual(self.fake.posted, [])
+
+    async def test_the_plain_flow_is_untouched_when_no_code_is_needed(self):
+        self.fake.mfa = False
+        code = await self.sign_in(mfa_code="anything")
+        self.assertEqual((await self.exchange(code))[0], 200)
+        self.assertNotIn("POST /auth/mfa_challenge", [m + " " + p for m, p in self.fake.log])
+
+
+class MfaConfigFlowTests(unittest.TestCase):
+    """The config flow asks for the code and keeps the pending session between the steps."""
+
+    def test_flow_has_an_mfa_step_wired_to_the_sign_in(self):
+        src = (PKG / "config_flow.py").read_text(encoding="utf-8")
+        self.assertIn("except SkylightMfaRequired:", src)
+        self.assertIn("async def async_step_mfa(", src)
+        self.assertIn("mfa_code=user_input", src)
+        # the MFA-required catch comes before the generic login-error fallback
+        self.assertLess(src.index("except SkylightMfaRequired:"), src.index("except SkylightLoginError as err:"))
+        self.assertIn('step_id="mfa"', src)
+
+    def test_step_strings(self):
+        strings = json.loads((PKG / "strings.json").read_text(encoding="utf-8"))
+        step = strings["config"]["step"]["mfa"]
+        self.assertIn("mfa_code", step["data"])
+        self.assertIn("code", step["description"].lower())
+        self.assertIn("invalid_mfa_code", strings["config"]["error"])
 

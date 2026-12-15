@@ -14,27 +14,28 @@ Run from the repository root: python -m unittest discover -s tests -v
 from __future__ import annotations
 
 import ast
+import dataclasses
+import re
 import unittest
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import UTC, date, datetime, time, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace as NS
 
 SOURCE = Path(__file__).resolve().parents[1] / "custom_components/skylight/calendar.py"
 
 
+@dataclasses.dataclass
 class CalendarEvent:
-    """Stand-in for homeassistant.components.calendar.CalendarEvent."""
+    """Stand-in for homeassistant.components.calendar.CalendarEvent (a dataclass there too)."""
 
-    def __init__(self, *, start, end, summary, description="", location="", uid=None):
-        self.start = start
-        self.end = end
-        self.summary = summary
-        self.description = description
-        self.location = location
-        self.uid = uid
-
-    def __repr__(self) -> str:  # makes assertion failures readable
-        return f"CalendarEvent({self.start!r} -> {self.end!r} {self.summary!r})"
+    start: object
+    end: object
+    summary: str
+    description: str | None = None
+    location: str | None = None
+    uid: str | None = None
+    recurrence_id: str | None = None
+    rrule: str | None = None
 
 
 def _parse_datetime(value: str):
@@ -56,11 +57,12 @@ NOW = datetime(2030, 10, 11, 12, 0, 0)  # naive on purpose: same clock as the st
 def load_calendar_nodes():
     """Compile the parsing helpers and the two read methods without Home Assistant."""
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-    wanted_functions = {"_parse_wire_datetime", "_as_datetime", "_to_all_day", "_parse_events"}
+    wanted_functions = {"_parse_wire_datetime", "_as_datetime", "_to_all_day", "_parse_events", "_rrule_body", "_parse_rrule", "_occurrences", "_day_matches", "_expand_event", "_next_occurrence"}
+    wanted_consts = {"_MAX_OCCURRENCES", "_WEEKDAYS", "_UNTIL_RE"}
     wanted_methods = {"event", "async_get_events"}
     nodes = []
     for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in wanted_functions:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in wanted_functions or isinstance(node, ast.Assign) and any(isinstance(t_, ast.Name) and t_.id in wanted_consts for t_ in node.targets):
             nodes.append(node)
         elif isinstance(node, ast.ClassDef) and node.name == "_SkylightCalendarBase":
             for item in node.body:
@@ -72,8 +74,9 @@ def load_calendar_nodes():
     scope = {
         "date": date, "datetime": datetime, "timedelta": timedelta, "time": time,
         "Mapping": dict, "Any": object, "HomeAssistant": object,
-        "CalendarEvent": CalendarEvent,
-        "dt_util": NS(parse_datetime=_parse_datetime, start_of_local_day=_start_of_local_day, now=lambda: NOW),
+        "CalendarEvent": CalendarEvent, "re": re, "timezone": timezone, "UTC": UTC,
+        "_dc_replace": dataclasses.replace,
+        "dt_util": NS(parse_datetime=_parse_datetime, start_of_local_day=_start_of_local_day, now=lambda: NOW, as_local=lambda v: v),
     }
     exec(compile(module, str(SOURCE), "exec"), scope)
     return scope

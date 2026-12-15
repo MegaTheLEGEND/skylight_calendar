@@ -70,7 +70,7 @@ def load_exact_nodes():
                 nodes.append(node)
     future = ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0)
     module = ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[]))
-    scope = {'re': re, 'math': math, 'DOMAIN': 'skylight', 'POLICY_CONTROL': 'control', 'CHORE_COMPLETE_STATUSES': frozenset({'complete', 'completed'}), 'HomeAssistantError': HomeAssistantError, 'Unauthorized': Unauthorized, 'UnknownUser': UnknownUser, 'SkylightAPIError': SkylightAPIError, 'SkylightAuthError': SkylightAuthError, 'raise_write_error': load_raise_write_error(HomeAssistantError), 'date': date, 'timedelta': __import__('datetime').timedelta, 'datetime': datetime, 'SupportsResponse': NS(ONLY='only'), 'dt_util': NS(now=lambda: datetime(2025,1,1), get_default_time_zone=lambda: 'UTC'), 'mimetypes': mimetypes, '_LOGGER': logging.getLogger('offline'), 'split_chore_uid': load_chore_ids().split_chore_uid}
+    scope = {'re': re, 'math': math, 'DOMAIN': 'skylight', 'POLICY_CONTROL': 'control', 'CHORE_COMPLETE_STATUSES': frozenset({'complete', 'completed'}), '_plus_status': __import__('test_api_http').load_api_module()._plus_status, 'HomeAssistantError': HomeAssistantError, 'Unauthorized': Unauthorized, 'UnknownUser': UnknownUser, 'SkylightAPIError': SkylightAPIError, 'SkylightAuthError': SkylightAuthError, 'raise_write_error': load_raise_write_error(HomeAssistantError), 'date': date, 'timedelta': __import__('datetime').timedelta, 'datetime': datetime, 'SupportsResponse': NS(ONLY='only'), 'dt_util': NS(now=lambda: datetime(2025,1,1), get_default_time_zone=lambda: 'UTC'), 'mimetypes': mimetypes, '_LOGGER': logging.getLogger('offline'), 'split_chore_uid': load_chore_ids().split_chore_uid}
     for node in ast.walk(module):
         if isinstance(node, ast.Name) and node.id.endswith('_SCHEMA'):
             scope[node.id] = object()
@@ -93,6 +93,7 @@ class Rig:
                     if method == 'get_chores': return {'data': [{'id':'12345', 'attributes': {'status':'pending', 'up_for_grabs':True}}]}
                     if method == 'get_categories': return {'data': [{'id':'fake-person', 'attributes': {'label':'Alex', 'linked_to_profile':True}}]}
                     if method == 'get_colors': return {'data': [{'name': 'Cyan', 'hex': '#A8D4D3'}]}  # create_list resolves its colour first
+                    if method == 'get_plus_access': return {'data': {'subscriptions': [{'id': 'fake-sub', 'attributes': {'status': 'active', 'plus_type': 'cal_plus'}}], 'bundle_entitlement': {'available': False}}}  # remove_stars checks Plus first
                     return {'data': {'message_ids': ['fake']}}
                 return invoke
         class Coordinator:
@@ -271,7 +272,7 @@ def add_case(service, scenario, kwargs, denied):
             # palette lookup (create_list's colour) takes no frame argument;
             # exclude it by NAME — filtering on positional args would also skip
             # keyword-only calls such as upload_media and disable its check.
-            for effect in (x for x in rig.log if x[0] == 'api' and x[1] != 'get_colors'):
+            for effect in (x for x in rig.log if x[0] == 'api' and x[1] not in ('get_colors', 'get_plus_access')):
                 if service == 'upload_media':
                     self.assertEqual(effect[3]['frame_ids'], ['frame_a'])
                 else:

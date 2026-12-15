@@ -111,6 +111,8 @@ To update a manual install later, replace the `skylight` folder with the new one
 
 **How sign-in works.** Home Assistant signs in on Skylight's own sign-in page for you, over HTTPS, the same way your browser would, and links the account with OAuth2 (authorization code with PKCE). Your password is used once and isn't stored; Home Assistant keeps only the email (to fill it in next time) and a refresh token, which it renews automatically. You won't need to sign in again unless you sign out of Skylight everywhere or revoke access. The sign-in is only ever posted to Skylight's own domain, and never forwarded to another host by a redirect.
 
+**Email verification.** If your Skylight account emails a verification code after the password, setup asks for it in a second step and finishes the sign-in itself — the password is sent once, the code step never repeats it. If that step doesn't complete, setup falls back to the browser route below, which handles verification natively.
+
 If Skylight changes its sign-in page and direct sign-in stops working, setup switches to signing in from your browser instead: open the link it shows, sign in, then copy the `code` from the address bar of the page you land on (or the whole address) and paste it into Home Assistant within about 30 seconds. If you use two-factor authentication, finish the emailed verification code and reach your Skylight dashboard first, then open the link again: it returns the `code` immediately. The `code` is the one in the address bar, not the verification code Skylight emails.
 
 ### Polling intervals
@@ -139,7 +141,7 @@ Saving reloads the integration. Frame settings and connected-calendar lists are 
 | `switch` | Sleeping, sleep mode, night light, show captions, show heart, blur effect, start sound, side by side | Changes the frame directly. **Sleeping** is the app's "Sleep now" and wake; the rest are settings. |
 | `number` | Brightness (0–255), slideshow speed (0–240 s), night light brightness, sleep sound volume | Changes the frame directly. |
 | `time` | Sleeps at, wakes at | The frame's sleep schedule. |
-| `binary_sensor` | Screen asleep (deprecated), activated | Read-only. *Screen asleep* is whether the display is off right now — the same state as the **Sleeping** switch, which can also act on it, so it stays only for existing automations and will be removed in a future release. The *sleep mode* switch is whether the schedule is on. |
+| `binary_sensor` | Calendar Plus, Screen asleep (deprecated), activated | Read-only. *Calendar Plus* (diagnostic) is whether the account has an active subscription — the thing star removal needs; *Screen asleep* is whether the display is off right now — the same state as the **Sleeping** switch, which can also act on it, so it stays only for existing automations and will be removed in a future release. The *sleep mode* switch is whether the schedule is on. |
 | `image` | Latest frame photo | |
 
 Entities are only created for settings your frame reports. What Skylight reports varies by hardware, and a missing setting means "not supported on this frame" rather than "off". `sleep_mode`, `nightlight_color`, `sleep_sound` and `slideshow_style` are read-only diagnostic sensors instead of drop-down controls: only one value of each has ever been seen, and a guessed list of options would give controls that fail.
@@ -391,7 +393,7 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 | `skylight.get_rewards` | List rewards with their IDs, star cost and family member, to find the `reward_id` and `category_id` for `redeem_reward`. Returns data. |
 | `skylight.redeem_reward` | Spend a family member's stars on a reward. |
 | `skylight.add_stars` | Give stars to family members (by name with `who`, or by `category_ids`) without a chore, like the app's Give stars. |
-| `skylight.remove_stars` | Take stars away from family members. Skylight only allows this with a Calendar Plus subscription. |
+| `skylight.remove_stars` | Take stars away from family members. Skylight only allows this with a Calendar Plus subscription; the integration checks first and refuses with a clear message instead of Skylight's rejection. |
 | `skylight.create_recipe` | Add a recipe to the meal planner. |
 | `skylight.plan_meal` | Put a recipe in a meal slot on a given day. |
 | `skylight.add_recipe_to_grocery_list` | Add a recipe's ingredients to the default grocery list. |
@@ -600,6 +602,16 @@ data:
 response_variable: found
 ```
 
+### Repeating events
+
+Skylight stores a repeating event as one series and reports it as a single row — its first occurrence inside the polled range plus the rule — so a weekly event used to show up once in a 74-day window. The integration now generates the occurrences from the rule for the days you're looking at (daily, weekly, monthly and yearly rules, with intervals, weekdays and an end date; up to a year of occurrences per event per view).
+
+Editing follows how Skylight stores the series:
+
+- **All events** changes or deletes the whole series, exactly as Skylight does.
+- **This event only** and **this and following** are refused with a message, rather than silently changing every occurrence — Skylight has no per-occurrence exceptions. Delete and recreate the event if you need a one-off change.
+- An edit that HA doesn't mark as recurring (the series row itself, or an automation calling `calendar.update_event`) changes the whole series, as it always has.
+
 ### Reading the meal plan for a date range
 
 The `All meals` sensor covers the week ahead; `skylight.get_meals` answers any range with the same rows (`slot`, `dates`, `recipe_title`, `note`), plus `by_slot` and `by_date` counts. `slot` filters by the frame's own label, case-insensitively.
@@ -631,6 +643,8 @@ data:
 |---|---|
 | **Skylight** isn't listed in **Add Integration** | Restart Home Assistant after installing, then refresh the browser page. For a manual install, check that `custom_components/skylight/manifest.json` is directly inside the configuration folder, with no extra folder level (see [Manual installation](#option-b-manual-installation)). |
 | "Wrong email or password" | Check that the same email and password sign you in to the Skylight app. If you've forgotten the password, reset it from Skylight's sign-in page. |
+| A calendar I disconnected (or renamed) still shows | A source calendar the frame no longer lists goes **unavailable** on the next poll and its entity is removed when the integration next reloads; a calendar that comes back reuses the same entity. A renamed calendar keeps its entity id and shows the new name after the next poll. |
+| A repeating event shows only once | Skylight returns a repeating event as one row with its rule; see [Repeating events](#repeating-events). |
 | Setup shows a link and asks for a code | Signing in directly didn't work (Skylight may have changed its page). Follow the steps on screen, and please [open an issue](https://github.com/MegaTheLEGEND/skylight_calendar/issues) with the warning from **Settings → System → Logs**. |
 | Browser sign-in keeps returning to the sign-in page | Try another browser or a private window, or clear cookies for `ourskylight.com`. |
 | Calendar shows no events | Events are polled 14 days back to 60 days ahead; other dates are fetched when you view them. If that fetch fails (Skylight unreachable), only the polled range is shown and the log says `showing the polled window only`. |

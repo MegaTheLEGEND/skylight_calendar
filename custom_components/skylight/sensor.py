@@ -177,11 +177,37 @@ def _enrich_chore(c: dict, cat_map: dict[str, str]) -> dict[str, Any]:
 
 
 def _meal_included_maps(data: dict) -> tuple[dict[str, dict], dict[str, dict]]:
-    """Return (meal_category_by_id, meal_recipe_by_id) from included payload."""
-    inc = (data or {}).get("meals_included") or []
+    """Return (meal_category_by_id, meal_recipe_by_id) from included payload.
+
+    Entries that are not objects or carry no id are skipped: an odd member
+    must not take the whole collection down.
+    """
+    inc = (data or {}).get("meals_included")
+    inc = [i for i in inc if isinstance(i, dict) and i.get("id") is not None] if isinstance(inc, list) else []
     cats = {str(i["id"]): i for i in inc if i.get("type") == "meal_category"}
     recipes = {str(i["id"]): i for i in inc if i.get("type") == "meal_recipe"}
     return cats, recipes
+
+
+def _rel_id(rels: object, name: str) -> object:
+    """The id a JSON:API relationship points at, or None for any odd shape."""
+    if not isinstance(rels, dict):
+        return None
+    rel = rels.get(name)
+    if not isinstance(rel, dict):
+        return None
+    data = rel.get("data")
+    if not isinstance(data, dict):
+        return None
+    return data.get("id")
+
+
+def _attrs_of(obj: object) -> dict:
+    """``obj['attributes']`` when that is an object, else an empty dict."""
+    if not isinstance(obj, dict):
+        return {}
+    attrs = obj.get("attributes")
+    return attrs if isinstance(attrs, dict) else {}
 
 
 def _enrich_meal(
@@ -190,17 +216,17 @@ def _enrich_meal(
     recipes: dict[str, dict],
     slot_names: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    attrs = m.get("attributes", {}) if isinstance(m, dict) else {}
-    rels = m.get("relationships", {}) or {}
-    cat_id = ((rels.get("meal_category") or {}).get("data") or {}).get("id")
-    recipe_id = ((rels.get("meal_recipe") or {}).get("data") or {}).get("id")
+    attrs = _attrs_of(m)
+    rels = m.get("relationships") if isinstance(m, dict) else None
+    cat_id = _rel_id(rels, "meal_category")
+    recipe_id = _rel_id(rels, "meal_recipe")
     cat_label = None
     recipe_title = None
     recipe_desc = None
     if cat_id and str(cat_id) in cats:
-        cat_label = cats[str(cat_id)].get("attributes", {}).get("label")
+        cat_label = _attrs_of(cats[str(cat_id)]).get("label")
     if recipe_id and str(recipe_id) in recipes:
-        r_attrs = recipes[str(recipe_id)].get("attributes", {})
+        r_attrs = _attrs_of(recipes[str(recipe_id)])
         recipe_title = r_attrs.get("summary")
         recipe_desc = r_attrs.get("description")
     return {
@@ -244,10 +270,15 @@ def _chore_entries(data: dict) -> list[dict]:
 
 
 def _meal_entries(data: dict) -> list[dict]:
-    raw = (data or {}).get("meals")
+    raw = (data or {}).get("meals") if isinstance(data, dict) else None
     if raw is None:
         return []
-    return raw if isinstance(raw, list) else raw.get("data", []) or []
+    if isinstance(raw, list):
+        return raw
+    if not isinstance(raw, dict):
+        return []
+    rows = raw.get("data")
+    return rows if isinstance(rows, list) else []
 
 
 def _meal_slots(data: dict) -> list[tuple[str, str]]:
@@ -271,7 +302,7 @@ def _meal_slots(data: dict) -> list[tuple[str, str]]:
             if not isinstance(cat, dict):
                 continue
             cid = str(cat.get("id") or "")
-            attrs = cat.get("attributes", {}) or {}
+            attrs = _attrs_of(cat)
             label = str(attrs.get("label") or "").strip()
             if cid and label and attrs.get("enabled") is not False:
                 position = attrs.get("position")
@@ -305,6 +336,8 @@ def _chore_when(attrs: dict) -> str:
 
 def _meal_when(attrs: dict) -> str:
     """Legacy single-date field. Prefer `_meal_scheduled_for_today` for filtering."""
+    if not isinstance(attrs, dict):
+        return ""
     return attrs.get("date") or attrs.get("starts_at") or ""
 
 
@@ -327,7 +360,9 @@ def _meal_dates(attrs: dict) -> list[str]:
     planned meals get a single-element list. Fall back to the legacy
     ``date``/``starts_at`` field for payloads without instances.
     """
-    instances = [str(i)[:10] for i in (attrs.get("instances") or [])]
+    raw = attrs.get("instances") if isinstance(attrs, dict) else None
+    # Only string entries count: a number or an object in the list is not a date.
+    instances = [i[:10] for i in raw if isinstance(i, str)] if isinstance(raw, list) else []
     if instances:
         return sorted(set(instances))
     when = _meal_when(attrs)
@@ -343,7 +378,7 @@ def _all_meal_rows(
     """
     rows: list[tuple[dict, list[str]]] = []
     for m in _meal_entries(data or {}):
-        attrs = m.get("attributes", {}) if isinstance(m, dict) else {}
+        attrs = _attrs_of(m)
         dates = [d for d in _meal_dates(attrs) if start <= d <= end]
         if dates:
             rows.append((m, dates))
@@ -351,9 +386,8 @@ def _all_meal_rows(
 
 
 def _meal_category_id(m: dict) -> str | None:
-    rel = (m.get("relationships", {}) or {}).get("meal_category", {}) or {}
-    data = rel.get("data") or {}
-    return str(data.get("id") or "") or None
+    cid = _rel_id(m.get("relationships") if isinstance(m, dict) else None, "meal_category")
+    return str(cid) if cid is not None and str(cid) else None
 
 
 def _status_breakdown(items: list[dict]) -> dict[str, int]:

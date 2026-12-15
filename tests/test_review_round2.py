@@ -59,7 +59,7 @@ class MealSlotsTests(unittest.TestCase):
     def setUp(self):
         self.scope = load_functions(
             PKG / "sensor.py",
-            {"_meal_slots", "_meal_slot_names", "_enrich_meal", "_meal_when"},
+            {"_meal_slots", "_meal_slot_names", "_enrich_meal", "_meal_when", "_rel_id", "_attrs_of"},
             {},
         )
 

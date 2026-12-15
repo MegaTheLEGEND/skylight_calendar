@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import dataclasses
 import logging
-import time
+import re
+import time as _time_mod
 import unittest
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from datetime import time as dtime
 from pathlib import Path
 from types import MethodType
@@ -28,12 +30,18 @@ COORD = ROOT / "coordinator.py"
 MIDNIGHT = "T00:00:00.000-06:00"
 
 
+@dataclasses.dataclass
 class CalendarEvent:
-    def __init__(self, *, start, end, summary, description="", location="", uid=None):
-        self.start, self.end, self.summary, self.uid = start, end, summary, uid
+    """Stand-in for homeassistant.components.calendar.CalendarEvent (a dataclass there too)."""
 
-    def __repr__(self):
-        return f"CalendarEvent({self.start!r} -> {self.end!r} {self.summary!r} uid={self.uid!r})"
+    start: object
+    end: object
+    summary: str
+    description: str | None = None
+    location: str | None = None
+    uid: str | None = None
+    recurrence_id: str | None = None
+    rrule: str | None = None
 
 
 class HomeAssistantError(Exception):
@@ -67,7 +75,7 @@ def _start_of_local_day(day):
 def load():
     cal_tree = ast.parse(CAL.read_text(encoding="utf-8"))
     nodes = [n for n in cal_tree.body if isinstance(n, ast.FunctionDef)
-             and n.name in {"_parse_wire_datetime", "_as_datetime", "_to_all_day", "_parse_events"}]
+             and n.name in {"_parse_wire_datetime", "_as_datetime", "_to_all_day", "_parse_events", "_unkeyed", "_rrule_body", "_parse_rrule", "_occurrences", "_day_matches", "_expand_event", "_next_occurrence"}]
     for cls in cal_tree.body:
         if isinstance(cls, ast.ClassDef) and cls.name == "_SkylightCalendarBase":
             nodes += [m for m in cls.body if isinstance(m, ast.AsyncFunctionDef)
@@ -78,17 +86,21 @@ def load():
             nodes += [m for m in cls.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))
                       and m.name in {"poll_window", "covers", "async_fetch_events", "_async_update_data",
                       "_prune_extra_windows", "_async_fetch_events_uncached"}]
+    for node in cal_tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t_, ast.Name) and t_.id in {"_MAX_OCCURRENCES", "_WEEKDAYS", "_UNTIL_RE"} for t_ in node.targets):
+            nodes.append(node)
     future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
     module = ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[]))
     scope = {
-        "date": date, "datetime": datetime, "timedelta": timedelta, "time": time,
+        "date": date, "datetime": datetime, "timedelta": timedelta, "time": _time_mod, "timezone": timezone,
+        "re": re, "UTC": UTC, "_dc_replace": dataclasses.replace,
         "Mapping": dict, "Any": object, "HomeAssistant": object, "CalendarEvent": CalendarEvent,
         "HomeAssistantError": HomeAssistantError, "SkylightAuthError": SkylightAuthError,
         "SkylightAPIError": SkylightAPIError, "UpdateFailed": UpdateFailed, "CALENDAR_SCAN_INTERVAL": 300,
         "_LOGGER": logging.getLogger("offline"),
         "asyncio": asyncio,
         "dt_util": NS(parse_datetime=_parse_datetime, start_of_local_day=_start_of_local_day,
-                      now=lambda: datetime(2030, 10, 11, 12, 0)),
+                      now=lambda: datetime(2030, 10, 11, 12, 0), as_local=lambda v: v),
     }
     exec(compile(module, str(CAL), "exec"), scope)
     return scope

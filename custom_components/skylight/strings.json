@@ -22,6 +22,13 @@
         "data": {
           "frame_id": "Frame"
         }
+      },
+      "mfa": {
+        "title": "Two-factor verification",
+        "description": "Skylight sent a verification code to your email. Enter it to finish signing in.",
+        "data": {
+          "mfa_code": "Verification code"
+        }
       }
     },
     "error": {
@@ -30,7 +37,8 @@
       "invalid_code": "That doesn't look like a Skylight authorization code. Paste the value of `code=` from the address bar after opening the sign-in link (or the whole URL). It is not a verification code Skylight emailed you.",
       "cannot_connect": "Couldn't reach Skylight. Check Home Assistant's internet connection and try again.",
       "no_frames": "No Skylight frames were found on this account.",
-      "wrong_account": "That account can't see the frame this entry is set up with. Sign in with the account that owns this frame."
+      "wrong_account": "That account can't see the frame this entry is set up with. Sign in with the account that owns this frame.",
+      "invalid_mfa_code": "That code wasn't accepted. Try the newest code in your inbox."
     },
     "abort": {
       "already_configured": "This Skylight frame is already configured.",

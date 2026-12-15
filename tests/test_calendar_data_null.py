@@ -23,7 +23,7 @@ class CalendarEvent(NS):
 
 def load_parse_events():
     tree = ast.parse((PKG / "calendar.py").read_text(encoding="utf-8"))
-    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_parse_events"]
+    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in {"_parse_events", "_rrule_body"}]
     future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
     module = ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[]))
     scope = {

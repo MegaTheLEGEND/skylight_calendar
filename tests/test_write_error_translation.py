@@ -133,7 +133,7 @@ def load_calendar_write_methods():
         "HomeAssistantError": HomeAssistantError,
         "SkylightAPIError": SkylightAPIError, "SkylightAuthError": SkylightAuthError,
         "raise_write_error": load_raise_write_error(),
-        "_reject_recurrence_range": lambda *a, **k: None,
+        "_recurrence_policy": lambda *a, **k: None,
         "_to_skylight_fields": lambda data: {
             "starts_at": "2026-12-04", "ends_at": "2026-12-05", "all_day": True,
         },

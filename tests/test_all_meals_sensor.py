@@ -15,7 +15,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SENSOR = ROOT / "custom_components/skylight/sensor.py"
 
-HELPERS = {"_meal_when", "_meal_entries", "_meal_dates", "_all_meal_rows"}
+HELPERS = {"_meal_when", "_meal_entries", "_meal_dates", "_all_meal_rows", "_rel_id", "_attrs_of"}
 
 START, END = "2026-12-12", "2026-12-18"
 

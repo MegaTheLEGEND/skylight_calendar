@@ -42,7 +42,7 @@ def local_date(value):
 
 def load_schema(name, helpers):
     scope = load_exact_nodes()
-    scope.update(CHORE_COMPLETE_STATUSES=frozenset({"complete", "completed"}), vol=vol, cv=NS(string=string, date=local_date,
+    scope.update(CHORE_COMPLETE_STATUSES=frozenset({"complete", "completed"}), _plus_status=__import__("test_api_http").load_api_module()._plus_status, vol=vol, cv=NS(string=string, date=local_date,
         boolean=bool, ensure_list=lambda v: v if isinstance(v, list) else [v]))
     tree = ast.parse((ROOT / "custom_components/skylight/__init__.py").read_text(encoding="utf-8"))
     nodes = []
@@ -63,7 +63,7 @@ def api_client():
     tree = ast.parse((ROOT / "custom_components/skylight/api.py").read_text(encoding="utf-8"))
     nodes = [n for n in tree.body if (
         isinstance(n, ast.ClassDef) and n.name in {"SkylightAPI", "SkylightAPIError"}
-    ) or (isinstance(n, ast.FunctionDef) and n.name in {"_compact", "_id"})
+    ) or (isinstance(n, ast.FunctionDef) and n.name in {"_compact", "_id", "_plus_status"})
         or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in {"_ID_RE", "_PATH_RE"} for t in n.targets))]
     future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
     module = ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[]))
