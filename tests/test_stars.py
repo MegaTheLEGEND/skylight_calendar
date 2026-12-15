@@ -9,12 +9,11 @@ Run from the repository root: python -m unittest discover -s tests -v
 """
 from __future__ import annotations
 
+import unittest
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
-import unittest
 
 import voluptuous as vol
-
 from test_chore_completion import api_client, load_schema, service_fields
 
 

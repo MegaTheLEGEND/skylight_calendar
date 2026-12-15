@@ -905,7 +905,7 @@ class SkylightAPI:
         """
         return await self._request(
             "POST",
-            f"/api/frames/{frame_id}/reward_points",
+            f"/api/frames/{_id(frame_id)}/reward_points",
             json_body={
                 "category_ids": [str(c) for c in category_ids],
                 "points": int(points),

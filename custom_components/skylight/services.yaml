@@ -613,7 +613,7 @@ add_stars:
     category_ids:
       name: Family member IDs
       description: Category IDs, as an alternative to Who.
-      example: '["9115870"]'
+      example: '["1234567"]'
       selector:
         object: {}
     frame_id: *frame_id
@@ -644,7 +644,7 @@ remove_stars:
     category_ids:
       name: Family member IDs
       description: Category IDs, as an alternative to Who.
-      example: '["9115870"]'
+      example: '["1234567"]'
       selector:
         object: {}
     frame_id: *frame_id
