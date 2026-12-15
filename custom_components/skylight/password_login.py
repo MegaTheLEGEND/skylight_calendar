@@ -2,7 +2,7 @@
 
 Skylight has no password grant: its only sign-in is the hosted page that the
 OAuth authorize URL sends a browser to. This module does what the browser does,
-over plain HTTP:
+with plain HTTP requests (over HTTPS, to Skylight's own host only):
 
 1. GET the authorize URL. Skylight redirects to its sign-in form
    (``/auth/session/new``), a server-rendered Rails form with a CSRF token.
