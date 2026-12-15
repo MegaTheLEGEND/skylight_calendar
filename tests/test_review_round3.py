@@ -159,8 +159,6 @@ class ChallengeFormChoiceTests(pwd.MfaFlowTests):
 
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class MfaFinishErrorHandoffTests(unittest.IsolatedAsyncioTestCase):
@@ -207,3 +205,7 @@ class MfaFinishErrorHandoffTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(handed["errors"], {"base": "cannot_connect"})
         self.assertEqual(detached, [True])
         self.assertIsNone(flow._mfa_session)
+
+
+if __name__ == "__main__":
+    unittest.main()

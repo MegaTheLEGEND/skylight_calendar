@@ -242,6 +242,10 @@ class SkylightListsCoordinator(DataUpdateCoordinator):
         )
         self.api = api
         self.frame_id = frame_id
+        # False until a poll fetched EVERY list's items: a list whose items
+        # fetch failed is absent from `data`, and that must never read as
+        # "deleted" (the calendar coordinator's source_calendars_ok rule).
+        self.lists_ok = False
 
     async def _async_update_data(self) -> dict:
         try:
@@ -252,12 +256,14 @@ class SkylightListsCoordinator(DataUpdateCoordinator):
             raise UpdateFailed(str(err)) from err
 
         out: dict[str, dict] = {}
+        lists_ok = True
         for entry in lists_resp.get("data", []):
             lid = str(entry.get("id"))
             attrs = entry.get("attributes", {})
             try:
                 detail = await self.api.get_list_items(self.frame_id, lid)
             except (SkylightAuthError, SkylightAPIError) as err:
+                lists_ok = False
                 _LOGGER.warning("Failed to fetch items for list %s: %s", lid, err)
                 continue
             items = []
@@ -281,6 +287,7 @@ class SkylightListsCoordinator(DataUpdateCoordinator):
                 "kind": attrs.get("kind"),
                 "items": items,
             }
+        self.lists_ok = lists_ok
         return out
 
 

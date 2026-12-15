@@ -67,8 +67,13 @@ async def async_setup_entry(
     # Registry entries of lists that were deleted while the integration was
     # not loaded are dropped here; a list deleted under a running integration
     # goes unavailable on the next poll (below) and is dropped at the next
-    # setup. Same entity id if the list ever comes back: the unique_id is stable.
-    _remove_stale_list_entries(hass, entry, frame_id, set(per_list))
+    # setup. Only a poll that fetched EVERY list's items may retire anything:
+    # a list whose items fetch failed is absent from the data without being
+    # gone, and removing its entry would discard the user's name, icon, area
+    # and aliases (a returning list gets a fresh entity id; customisations
+    # are not restored).
+    if lists_coord.lists_ok:
+        _remove_stale_list_entries(hass, entry, frame_id, set(per_list))
 
     @callback
     def _handle_lists_update() -> None:
@@ -85,10 +90,11 @@ async def async_setup_entry(
                 new_entities.append(entity)
             elif entity.update_source(ldata):
                 changed.append(entity)
-        for lid, entity in per_list.items():
-            if lid not in current and not entity.list_missing:
-                entity.mark_list_missing()
-                changed.append(entity)
+        if lists_coord.lists_ok:
+            for lid, entity in per_list.items():
+                if lid not in current and not entity.list_missing:
+                    entity.mark_list_missing()
+                    changed.append(entity)
         if new_entities:
             async_add_entities(new_entities)
         for entity in changed:

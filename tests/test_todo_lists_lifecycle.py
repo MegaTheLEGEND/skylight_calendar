@@ -61,7 +61,7 @@ class _Registry:
         self.removed.append(entity_id)
 
 
-def load(lists, registry_entries=()):
+def load(lists, registry_entries=(), lists_ok=True, frame_id="111"):
     src = (PKG / "todo.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
     nodes = [n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in {"async_setup_entry", "_remove_stale_list_entries"}]
@@ -69,10 +69,10 @@ def load(lists, registry_entries=()):
     future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
     registry = _Registry(registry_entries)
     er = NS(async_get=lambda hass: registry, async_entries_for_config_entry=lambda reg, eid: reg.async_entries_for_config_entry(reg, eid))
-    coord = NS(data={lid: {"name": n} for lid, n in lists}, listeners=[])
+    coord = NS(data={lid: {"name": n} for lid, n in lists}, listeners=[], lists_ok=lists_ok)
     coord.async_add_listener = lambda cb: coord.listeners.append(cb) or (lambda: None)
     added = []
-    hass = NS(data={"skylight": {"e1": {"lists_coordinator": coord, "sensor_coordinator": NS(data={}), "api": None, "frame_id": "111", "frame_name": "Kitchen"}}})
+    hass = NS(data={"skylight": {"e1": {"lists_coordinator": coord, "sensor_coordinator": NS(data={}), "api": None, "frame_id": frame_id, "frame_name": "Kitchen"}}})
     entry = NS(entry_id="e1", async_on_unload=lambda u: None)
     scope = {
         "DOMAIN": "skylight", "er": er, "callback": lambda fn: fn, "DeviceInfo": lambda **kw: NS(**kw),
@@ -138,6 +138,96 @@ class RegistryCleanupTests(unittest.TestCase):
         other = self.entry("skylight_222_list_z", "todo.z")
         rig = load([("a", "Grocery")], [stale, live, member, other])
         self.assertEqual(rig.registry.removed, ["todo.gone"])
+
+
+class ListsOkGuardTests(unittest.TestCase):
+    """Review round 5: the lists coordinator silently drops a list whose items fetch failed, so
+    'absent from data' must never retire a registry entry or mark a list missing unless every
+    list's items were fetched."""
+
+    def test_coordinator_records_whether_every_list_was_fetched(self):
+        import ast
+
+        src = (PKG / "coordinator.py").read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        cls = next(c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "SkylightListsCoordinator")
+        method = next(m for m in cls.body if isinstance(m, ast.AsyncFunctionDef) and m.name == "_async_update_data")
+        init = next(m for m in cls.body if isinstance(m, ast.FunctionDef) and m.name == "__init__")
+        scope = {"_LOGGER": NS(warning=lambda *a, **k: None), "ConfigEntryAuthFailed": type("ConfigEntryAuthFailed", (Exception,), {}),
+                 "UpdateFailed": type("UpdateFailed", (Exception,), {}), "SkylightAuthError": type("SkylightAuthError", (Exception,), {}),
+                 "SkylightAPIError": type("SkylightAPIError", (Exception,), {}), "timedelta": __import__("datetime").timedelta}
+        future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
+        # __init__ only for its last statement's attribute: compile it as a function and call it on a stub with fake supers
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[future, method], type_ignores=[])), src, "exec"), scope)  # noqa: S102
+        self.assertIn("self.lists_ok", ast.get_source_segment(src, init) or "", "__init__ must start with lists_ok False")
+        Err = scope["SkylightAPIError"]
+
+        class API:
+            def __init__(self, fail=None):
+                self.fail = fail
+
+            async def get_lists(self, fid):
+                return {"data": [{"id": "a", "attributes": {"label": "A"}}, {"id": "b", "attributes": {"label": "B"}}]}
+
+            async def get_list_items(self, fid, lid):
+                if lid == self.fail:
+                    raise Err("boom")
+                return {"included": []}
+
+        import asyncio
+
+        ok = NS(api=API(), frame_id="111")
+        data = asyncio.run(scope["_async_update_data"](ok))
+        self.assertTrue(ok.lists_ok)
+        self.assertEqual(set(data), {"a", "b"})
+        bad = NS(api=API(fail="b"), frame_id="111")
+        data = asyncio.run(scope["_async_update_data"](bad))
+        self.assertFalse(bad.lists_ok)
+        self.assertEqual(set(data), {"a"})
+
+    def entry(self, uid, entity_id):
+        return NS(unique_id=uid, entity_id=entity_id, config_entry_id="e1")
+
+    def test_cleanup_is_skipped_when_any_items_fetch_failed(self):
+        stale = self.entry("skylight_111_list_gone", "todo.gone")
+        live_b = self.entry("skylight_111_list_b", "todo.b")
+        rig = load([("a", "A")], [stale, live_b], lists_ok=False)
+        self.assertEqual(rig.registry.removed, [])
+
+    def test_a_live_list_missing_because_of_a_failed_fetch_is_not_marked_missing(self):
+        rig = load([("a", "A"), ("b", "B")], lists_ok=True)
+        per = lists_of(rig)
+        rig.coord.lists_ok = False
+        rig.coord.data = {"a": {"name": "A"}}
+        rig.coord.listeners[0]()
+        self.assertTrue(per["b"].available)
+        rig.coord.lists_ok = True
+        rig.coord.listeners[0]()
+        self.assertFalse(per["b"].available)
+
+    def test_a_returning_list_writes_its_state(self):
+        rig = load([("a", "A"), ("b", "B")])
+        per = lists_of(rig)
+        rig.coord.data = {"a": {"name": "A"}}
+        rig.coord.listeners[0]()
+        before = per["b"].writes
+        rig.coord.data = {"a": {"name": "A"}, "b": {"name": "B"}}
+        rig.coord.listeners[0]()
+        self.assertEqual(per["b"].writes, before + 1)
+
+    def test_prefix_collisions_never_touch_a_live_list_or_another_scheme(self):
+        twelve = self.entry("skylight_111_list_12", "todo.twelve")
+        onetwothree = self.entry("skylight_111_list_123", "todo.onetwothree")
+        chore = self.entry("skylight_111_chore_todo_12", "todo.chores")
+        other_frame = self.entry("skylight_1111_list_12", "todo.other")
+        rig = load([("12", "Twelve")], [twelve, onetwothree, chore, other_frame])
+        self.assertEqual(rig.registry.removed, ["todo.onetwothree"])
+
+    def test_a_frame_id_containing_the_scheme_words_never_widens_the_match(self):
+        own = self.entry("skylight_1_list_2_list_x", "todo.own")  # ours: live list x on frame 1_list_2
+        other = self.entry("skylight_1_list_x", "todo.other")  # frame "1", list "x": not ours to touch
+        rig = load([("x", "Ex")], [own, other], frame_id="1_list_2")
+        self.assertEqual(rig.registry.removed, [])
 
 
 if __name__ == "__main__":
