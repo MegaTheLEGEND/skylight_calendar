@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import logging
+import math
 import mimetypes
 import re
 import unittest
@@ -60,8 +61,8 @@ def load_exact_nodes():
     nodes = []
     for node in tree.body:
         if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (node.name in function_names or node.name == '_list_color')) or (
-            isinstance(node, ast.ClassDef) and node.name == 'UploadPathNotAllowed'
-        ) or (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in {'_DEFAULT_LIST_COLOR', '_HEX_RE'} for t in node.targets)):
+            isinstance(node, ast.ClassDef) and node.name in {'UploadPathNotAllowed', 'UploadTooLarge'}
+        ) or (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in {'_DEFAULT_LIST_COLOR', '_HEX_RE', 'MAX_UPLOAD_BYTES'} for t in node.targets)):
             nodes.append(node)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -69,7 +70,7 @@ def load_exact_nodes():
                 nodes.append(node)
     future = ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0)
     module = ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[]))
-    scope = {'re': re, 'DOMAIN': 'skylight', 'POLICY_CONTROL': 'control', 'HomeAssistantError': HomeAssistantError, 'Unauthorized': Unauthorized, 'UnknownUser': UnknownUser, 'SkylightAPIError': SkylightAPIError, 'SkylightAuthError': SkylightAuthError, 'raise_write_error': load_raise_write_error(HomeAssistantError), 'date': date, 'timedelta': __import__('datetime').timedelta, 'datetime': datetime, 'SupportsResponse': NS(ONLY='only'), 'dt_util': NS(now=lambda: datetime(2025,1,1), get_default_time_zone=lambda: 'UTC'), 'mimetypes': mimetypes, '_LOGGER': logging.getLogger('offline'), 'split_chore_uid': load_chore_ids().split_chore_uid}
+    scope = {'re': re, 'math': math, 'DOMAIN': 'skylight', 'POLICY_CONTROL': 'control', 'HomeAssistantError': HomeAssistantError, 'Unauthorized': Unauthorized, 'UnknownUser': UnknownUser, 'SkylightAPIError': SkylightAPIError, 'SkylightAuthError': SkylightAuthError, 'raise_write_error': load_raise_write_error(HomeAssistantError), 'date': date, 'timedelta': __import__('datetime').timedelta, 'datetime': datetime, 'SupportsResponse': NS(ONLY='only'), 'dt_util': NS(now=lambda: datetime(2025,1,1), get_default_time_zone=lambda: 'UTC'), 'mimetypes': mimetypes, '_LOGGER': logging.getLogger('offline'), 'split_chore_uid': load_chore_ids().split_chore_uid}
     for node in ast.walk(module):
         if isinstance(node, ast.Name) and node.id.endswith('_SCHEMA'):
             scope[node.id] = object()
@@ -78,9 +79,10 @@ def load_exact_nodes():
 
 
 class Rig:
-    def __init__(self, scope, *, uid='reader', active=True, admin=False, allowed=(), registry=True, two_frames=False, path_allowed=True, read_error=None, exists=True):
+    def __init__(self, scope, *, uid='reader', active=True, admin=False, allowed=(), registry=True, two_frames=False, path_allowed=True, read_error=None, exists=True, size=1024, read_data=b'fake'):
         self.log = []
         self.scope = dict(scope)
+        self.scope['os'] = NS(fstat=lambda fd: NS(st_size=size))  # the size check reads the open handle
         self.uid = uid
         self.registry_queries = []
         log = self.log
@@ -111,16 +113,22 @@ class Rig:
             def __init__(self, value): log.append(('file', 'construct')); self.value = value
             def expanduser(self): log.append(('file', 'expand')); return self
             def is_file(self): log.append(('file', 'stat')); return exists
+            def stat(self): return NS(st_size=size)
+            def open(self, *a, **k): log.append(('file', 'open')); return self
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def fileno(self): return 0
+            def read(self, n=-1):
+                log.append(('file', 'read', n))
+                if read_error is not None: raise read_error
+                return read_data
             @property
             def suffix(self): log.append(('file', 'suffix')); return '.jpg'
             @property
             def name(self): return 'fake.jpg'
             def __str__(self): return '/fake.jpg'
-            def read_bytes(self):
-                log.append(('file', 'read'))
-                if read_error is not None:
-                    raise read_error
-                return b'fake'
+            def read_bytes(self):  # the old unbounded path; the handler must no longer call it
+                log.append(('file', 'read', -1)); return read_data
         class Services:
             def __init__(self): self.handlers = {}; self.schemas = {}
             def has_service(self, domain, name): return (domain, name) in self.handlers
@@ -197,11 +205,38 @@ class UploadPathPolicyTests(unittest.IsolatedAsyncioTestCase):
     async def test_allowed_path_checks_then_reads_then_uploads(self):
         rig = Rig(self.scope, uid='owner', admin=True)
         await rig.call('upload_media')
-        file_steps = [x[1] for x in rig.log if x[0] == 'file' and x[1] in ('allowlist', 'stat', 'read')]
-        self.assertEqual(file_steps, ['allowlist', 'stat', 'read'])
+        file_steps = [x[1] for x in rig.log if x[0] == 'file' and x[1] in ('allowlist', 'stat', 'open', 'read')]
+        self.assertEqual(file_steps, ['allowlist', 'stat', 'open', 'read'])
         # Execution-order witness: the allowlist check happens after the job
         # is handed to the executor, i.e. inside the job, not before it.
         self.assertLess(rig.log.index(('executor',)), rig.log.index(('file', 'allowlist')))
+        # The read is bounded at the cap, never a slurp.
+        self.assertEqual(next(x for x in rig.log if x[:2] == ('file', 'read'))[2], 50 * 1024 * 1024 + 1)
+        self.assertIn('upload_media', [x[1] for x in rig.log if x[0] == 'api'])
+
+    async def test_a_file_that_grows_past_the_cap_between_stat_and_read_is_still_refused(self):
+        # fstat says 1 KB, the handle returns more than the cap: the bounded
+        # read plus the length check refuse it anyway. The cap is lowered in
+        # this rig's scope so the test need not build 50 MB of bytes.
+        rig = Rig(self.scope, uid='owner', admin=True, size=1024, read_data=b'x' * 17)
+        rig.scope['MAX_UPLOAD_BYTES'] = 16
+        with self.assertRaises(HomeAssistantError) as ctx:
+            await rig.call('upload_media')
+        self.assertIn('limited to', str(ctx.exception))
+        self.assertFalse(any(x[0] == 'api' for x in rig.log), rig.log)
+
+    async def test_an_oversized_file_is_refused_before_it_is_read(self):
+        rig = Rig(self.scope, uid='owner', admin=True, size=50 * 1024 * 1024 + 1)
+        with self.assertRaises(HomeAssistantError) as ctx:
+            await rig.call('upload_media')
+        self.assertIn('50 MB', str(ctx.exception))
+        self.assertFalse(any(x[:2] == ('file', 'read') for x in rig.log))
+        self.assertFalse(any(x[0] == 'api' for x in rig.log), rig.log)
+
+    async def test_a_file_at_the_cap_is_still_uploaded(self):
+        rig = Rig(self.scope, uid='owner', admin=True, size=50 * 1024 * 1024)
+        await rig.call('upload_media')
+        self.assertTrue(any(x[:2] == ('file', 'read') for x in rig.log), rig.log)
         self.assertIn('upload_media', [x[1] for x in rig.log if x[0] == 'api'])
 
     async def test_a_missing_file_is_a_home_assistant_error_not_a_traceback(self):
@@ -209,7 +244,7 @@ class UploadPathPolicyTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HomeAssistantError) as ctx:
             await rig.call('upload_media')
         self.assertIn('File not found', str(ctx.exception))
-        self.assertNotIn(('file', 'read'), rig.log)
+        self.assertFalse(any(x[:2] == ('file', 'read') for x in rig.log))
         self.assertFalse(any(x[0] == 'api' for x in rig.log), rig.log)
 
     async def test_an_unreadable_file_is_a_home_assistant_error_not_a_traceback(self):
@@ -253,7 +288,7 @@ def add_case(service, scenario, kwargs, denied):
                     # Admin-only surfaces: no calendar-entity check is made.
                     self.assertFalse(any(x[0] == 'permission' for x in rig.log))
                     if service == 'upload_media':
-                        self.assertIn(('file','read'), rig.log)
+                        self.assertTrue(any(x[:2] == ('file','read') for x in rig.log), rig.log)
         if scenario == 'missing_registry':
             self.assertEqual(rig.registry_queries, [('calendar','skylight','skylight_frame_a_calendar')])
     test.__name__ = f'test_{service}_{scenario}'
