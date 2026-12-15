@@ -11,10 +11,10 @@ Run from the repository root: python -m unittest discover -s tests -v
 from __future__ import annotations
 
 import importlib.util
-from pathlib import Path
 import sys
 import types
 import unittest
+from pathlib import Path
 
 try:
     from aiohttp import ClientSession, web
@@ -76,10 +76,39 @@ def fake_skylight(log):
         log.append((request.method, request.path, None, request.headers.get("Authorization")))
         return web.Response(status=204)
 
+    async def delete_message(request):
+        # The website's delete for an uploaded photo (captured 2026-12-14):
+        # DELETE on the message resource. "gone" answers like an endpoint
+        # that returns nothing.
+        log.append((request.method, request.path, None, request.headers.get("Authorization")))
+        if request.match_info["id"] == "gone":
+            return web.Response(status=204)
+        return web.json_response({})
+
+    def photo(message_id, caption, asset_type="photo"):
+        return {"id": message_id, "type": "message_status",
+                "attributes": {"id": message_id, "caption": caption, "asset_type": asset_type,
+                               "status": "downloaded", "sender_id": "1234567",
+                               "created_at": "2026-12-14T16:08:56.283Z"}}
+
+    async def messages(request):
+        # The photo feed, shaped like the live one: items under "data",
+        # paging under "meta" (has_next / next_page_token).
+        token = request.query.get("page_token")
+        log.append((request.method, request.path, request.query, request.headers.get("Authorization")))
+        if token == "t2":
+            return web.json_response({"data": [photo("3333333", "third")],
+                                      "meta": {"has_next": False, "current_page_token": token}})
+        return web.json_response({"data": [photo("1111111", "REPRO cache test"), photo("2222222", "clip", "video")],
+                                  "meta": {"has_next": True, "next_page_token": "t2",
+                                           "current_page_token": "__START__"}})
+
     app = web.Application()
     app.router.add_put("/api/frames/{frame}/chores/{chore}/completions", completions)
     app.router.add_put("/api/frames/{frame}/chores/{chore}", update)
     app.router.add_delete("/api/frames/{frame}/chores/{chore}", delete)
+    app.router.add_delete("/api/frames/{frame}/messages/{id}", delete_message)
+    app.router.add_get("/api/frames/{frame}/messages", messages)
     return app
 
 
@@ -189,6 +218,34 @@ class ApiHttpTests(unittest.IsolatedAsyncioTestCase):
                      "/api/frames/f1/meals/recipes/12345-2026-11-11-1400/add_to_grocery_list"):
             with self.subTest(path=good):
                 self.assertIsNotNone(self.mod._PATH_RE.fullmatch(good))
+
+    async def test_delete_photo_deletes_the_message_resource(self):
+        await self.api.delete_message("f1", "1111111")
+        self.assertEqual(self.log[0][:3], ("DELETE", "/api/frames/f1/messages/1111111", None))
+        self.assertEqual(self.log[0][3], "Bearer access")
+
+    async def test_delete_tolerates_an_empty_response(self):
+        # Like delete_list / delete_chore: no payload is expected back.
+        self.assertIsNone(await self.api.delete_message("f1", "gone"))
+
+    async def test_a_traversal_message_id_never_becomes_a_request(self):
+        with self.assertRaises(self.mod.SkylightAPIError) as ctx:
+            await self.api.delete_message("f1", "../../frames/other/messages/1")
+        self.assertIn("not an identifier", str(ctx.exception))
+        self.assertEqual(self.log, [])
+
+    async def test_messages_feed_starts_at_the_first_page(self):
+        resp = await self.api.get_messages("f1")
+        self.assertEqual(self.log[0][:2], ("GET", "/api/frames/f1/messages"))
+        self.assertEqual(self.log[0][2], {"page_token": "__START__"})
+        self.assertEqual([item["id"] for item in resp["data"]], ["1111111", "2222222"])
+        self.assertEqual(resp["meta"]["next_page_token"], "t2")
+
+    async def test_messages_feed_follows_the_page_token(self):
+        resp = await self.api.get_messages("f1", "t2")
+        self.assertEqual(self.log[0][2], {"page_token": "t2"})
+        self.assertEqual([item["id"] for item in resp["data"]], ["3333333"])
+        self.assertFalse(resp["meta"]["has_next"])
 
 
 if __name__ == "__main__":

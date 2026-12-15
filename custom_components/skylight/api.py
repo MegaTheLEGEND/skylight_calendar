@@ -1163,6 +1163,17 @@ class SkylightAPI:
             params={"page_token": page_token},
         )
 
+    async def delete_message(self, frame_id: str, message_id: str) -> None:
+        """Delete one uploaded photo or video from the frame.
+
+        Uploads are "messages" in Skylight's feed. The website deletes one
+        with a plain DELETE on the message resource (captured 2026-12-14,
+        answered 200); there is no bulk route.
+        """
+        await self._request(
+            "DELETE", f"/api/frames/{_id(frame_id)}/messages/{_id(message_id)}"
+        )
+
 
 async def exchange_refresh_token(
     session: aiohttp.ClientSession,
