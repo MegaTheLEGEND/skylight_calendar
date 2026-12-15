@@ -59,11 +59,26 @@ class SkylightLatestPhoto(
         self._sync_url()
 
     def _latest(self) -> dict | None:
-        items = self.coordinator.data or []
-        if not items:
+        """The newest *photo* on the frame.
+
+        The feed (coordinator.data) is Skylight's message list, newest first —
+        and since upload_media admits videos, its top item can be a clip this
+        entity must not proxy as image/jpeg. Keep only items that say they are
+        photos (the same rule as skylight.get_photos) and pick the newest by
+        created_at; the feed's order is the tiebreak, so an undated photo still
+        wins when it is the only one.
+        """
+        photos: list[dict] = []
+        for item in self.coordinator.data or []:
+            if not isinstance(item, dict):
+                continue
+            attrs = item.get("attributes", item)
+            if not isinstance(attrs, dict) or attrs.get("asset_type") != "photo":
+                continue
+            photos.append(item)
+        if not photos:
             return None
-        # Skylight returns newest first; fall back to created_at sort if not.
-        return items[0]
+        return max(photos, key=lambda i: str((i.get("attributes", i) or {}).get("created_at") or ""))
 
     def _sync_url(self) -> None:
         item = self._latest()

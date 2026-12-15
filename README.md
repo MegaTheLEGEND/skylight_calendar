@@ -159,7 +159,7 @@ Entity IDs are built from your frame's name and each family member's name. The e
 | `sensor.<frame>_breakfast_today`, `_lunch_today`, `_dinner_today`, `_snack_today` | Meal names separated by commas, or `none` | `category_id` (this slot's ID on your frame — what `meal_category_id` wants in `plan_meal` and `create_recipe`; IDs differ per account) and full details in `meals[]` |
 | `sensor.<person>_stars` | Current star balance | One per family member |
 | `sensor.<frame>_task_box` | Number of items | `items[]`: reusable chore templates the frame picks from when adding a chore (summary, emoji, reward_points, routine) |
-| `image.<frame>_latest_photo` | Most recent photo | Skylight only returns photos sent by the account you signed in with, not photos other people sent to the same frame. |
+| `image.<frame>_latest_photo` | Most recent photo | Videos on the frame are skipped: the entity shows the newest item that is a photo. Skylight only returns photos sent by the account you signed in with, not photos other people sent to the same frame. |
 
 ### Skylight Buddy
 
@@ -543,7 +543,7 @@ Captions only appear on frames with Skylight Plus. Free accounts accept the capt
 
 After an upload, `image.<frame>_latest_photo` refreshes within a few seconds instead of waiting for the next photo poll.
 
-**Delete an uploaded photo or video.** `skylight.get_photos` lists what is on the frame, newest first — the same order the latest-photo entity uses — with each item's `id` (plus caption, date and whether it is a photo or video); the newest is also the `id` attribute of `image.<frame>_latest_photo` (the two differ only if the feed ever leads with a non-media message, which `get_photos` skips). It returns `photos` (one row per item: `id`, `caption`, `created_at`, `asset_type`, `status`, `sender_id`), `count`, and `has_more`, which means more may exist beyond the `limit` (1–100, default 25). `skylight.delete_photo` removes one for good; like `upload_media`, a signed-in user needs to be an administrator. For a doorbell snapshot that should not stay on the frame all day:
+**Delete an uploaded photo or video.** `skylight.get_photos` lists what is on the frame, newest first, with each item's `id` (plus caption, date and whether it is a photo or video); the newest is also the `id` attribute of `image.<frame>_latest_photo` (they differ when the newest item is a video: the entity shows the newest *photo*). It returns `photos` (one row per item: `id`, `caption`, `created_at`, `asset_type`, `status`, `sender_id`), `count`, and `has_more`, which means more may exist beyond the `limit` (1–100, default 25). `skylight.delete_photo` removes one for good; like `upload_media`, a signed-in user needs to be an administrator. For a doorbell snapshot that should not stay on the frame all day:
 
 ```yaml
 - action: skylight.get_photos
