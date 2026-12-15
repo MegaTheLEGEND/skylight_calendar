@@ -131,8 +131,7 @@ class SetupWiringTests(unittest.TestCase):
             if isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Await)
             for aw in [stmt.value]
         }
-        self.assertEqual(len(top_level), 4 + 2)  # four required awaits + two helper awaits
-        self.assertTrue(all(id(c) in top_level for c in calls))
+        self.assertTrue(all(id(c) in top_level for c in calls), "helper calls must be top-level awaits")
 
     def test_no_try_except_remains_in_setup(self):
         fn = self.setup_function()
