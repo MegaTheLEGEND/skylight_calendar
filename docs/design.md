@@ -63,13 +63,17 @@ Two tie-breakers:
 | Calendar Plus status | sensor or switch? | 1 | `binary_sensor` in the diagnostic category: observed, not controllable. | decided, not yet shipped |
 | Complete a chore | service or to-do platform? | 4 / 6 | Chores are `todo` entities, so `todo.update_item` completes them. `skylight.complete_chore` stays because it carries an assignee and a completion date the to-do services cannot. | shipped |
 | Frame settings | service or entity? | 2 | Every writable setting the frame reports is a control entity (number, select, time or switch), never a `set_*` service. | shipped |
+| Picking the frame | `frame_id` field or `target:`? | — | Keep the `frame_id` field on every service, optional when one frame is configured. See "Decided: targeting" below. | decided 2026-12-15, kept |
 
-## Open question: targeting
+## Decided: targeting
 
-Home Assistant's convention for services that act on a device is a `target:` (device or entity), while every
-service here takes a `frame_id` field. The field is applied uniformly, so it is a deliberate convention rather than
-an oversight, and new services follow it until the question is settled: migrate to device targets (resolving the
-frame from the device registry) with a deprecation period for `frame_id`, or keep the field and document why.
+Home Assistant's convention for services that act on a device is a `target:` (device or entity); every service
+here instead takes a `frame_id` field, applied uniformly — a deliberate convention, not an oversight. Settled
+2026-12-15: **keep `frame_id`** for this major. Migrating to device targets would change all twenty services and
+force every existing automation to be rewritten during a deprecation window, for a convention gain no user has
+asked for. Revisit for the next major version: a `target:` that resolves the frame from the device registry,
+with `frame_id` accepted alongside it for one release. Until then, new services take `frame_id` like the rest,
+so the surface stays uniform.
 
 ## Sources
 
