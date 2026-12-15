@@ -144,7 +144,8 @@ class SkylightAuthError(Exception):
 
 
 class SkylightAPIError(Exception):
-    """Raised on non-401 HTTP failures."""
+    """Raised on non-401 HTTP failures, and before any request when a path or
+    record id is refused (see ``_id`` and ``_PATH_RE``)."""
 
 
 def auth_error_message(action: str) -> str:
@@ -168,8 +169,8 @@ def _id(value: Any) -> str:
 
     Ids are opaque tokens of letters, digits, ``-`` and ``_``. Nothing else is
     allowed here because the path is built as a string and yarl resolves
-    ``..`` in it: an id of ``../lists/42`` interpolated into
-    ``/frames/{fid}/messages/{id}`` would send ``DELETE …/lists/42``, and
+    ``..`` in it: an id of ``../chores/1`` interpolated into
+    ``/frames/{fid}/lists/{id}`` would send ``DELETE …/chores/1``, and
     enough ``../`` reaches another frame. Wrapping every id at the call site
     names the offending value in the error; ``_request_once`` separately
     refuses any finished path that is not made of such segments, so a path
