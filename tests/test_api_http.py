@@ -184,10 +184,17 @@ def fake_skylight(log):
         shape = request.query.get("shape")
         if shape == "list":
             return web.json_response([])
-        if shape == "junk":
-            # valid token JSON with trailing junk: still not parseable, and the
-            # body holds a live token that must never reach a log
-            return web.Response(text='{"access_token": "SECRET-ACCESS", "refresh_token": "SECRET-REFRESH"}<br/>Notice: undefined index', content_type="text/html")
+        if shape == "null_refresh":
+            return web.json_response({"access_token": "new-access", "refresh_token": None})
+        if shape in ("junk", "leading", "bom"):
+            # A body that holds live tokens yet does not parse: trailing junk,
+            # a notice printed BEFORE the json, or a UTF-8 BOM. None of these
+            # may ever reach a log line.
+            doc = '{"access_token": "SECRET-ACCESS", "refresh_token": "SECRET-REFRESH"}'
+            body = {"junk": doc + "<br/>Notice: undefined index",
+                    "leading": "Notice: undefined index<br/>" + doc,
+                    "bom": "\ufeff" + doc}[shape]
+            return web.Response(text=body, content_type="text/html")
         return web.Response(text="<html>sign in</html>", content_type="text/html")
 
     app.router.add_get("/api/html", html)
@@ -372,7 +379,8 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
         port = site._server.sockets[0].getsockname()[1]
         self._old_base, self._old_oauth = self.mod.BASE_URL, self.mod.OAUTH_URL
         self.mod.BASE_URL = f"http://127.0.0.1:{port}"
-        self.mod.OAUTH_URL = f"http://127.0.0.1:{port}/oauth/token"
+        self._fake_oauth = f"http://127.0.0.1:{port}/oauth/token"
+        self.mod.OAUTH_URL = self._fake_oauth
         self.session = ClientSession()
         self.api = self.mod.SkylightAPI(self.session, "access", "refresh")
 
@@ -386,7 +394,8 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
             await self.api._request("GET", "/api/html")
         self.assertIn("GET /api/html", str(ctx.exception))
         self.assertIn("non-JSON", str(ctx.exception))
-        self.assertIn("<html>", str(ctx.exception))
+        self.assertIn("an HTML page", str(ctx.exception))
+        self.assertNotIn("<html>", str(ctx.exception))  # described, never echoed
 
     async def test_a_non_json_200_is_never_cached_for_a_later_304(self):
         with self.assertRaises(self.mod.SkylightAPIError):
@@ -434,39 +443,58 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("OAuth refresh", str(ctx.exception))
 
     async def test_an_oauth_error_never_echoes_a_token(self):
-        # Valid token JSON plus trailing junk does not parse; the body holds
-        # live tokens, so the error must describe it, not print it.
-        self.mod.OAUTH_URL = self.mod.OAUTH_URL + "?shape=junk"
-        with self.assertRaises(self.mod.SkylightAuthError) as ctx:
-            await self.api._refresh_access_token()
-        self.assertIn("non-JSON", str(ctx.exception))
+        # Token JSON that does not parse — trailing junk, a notice printed
+        # BEFORE it, or a BOM — holds live tokens; the error must describe
+        # the body, never print it, on every OAuth path.
+        for shape in ("junk", "leading", "bom"):
+            with self.subTest(shape=shape):
+                self.mod.OAUTH_URL = self._fake_oauth + f"?shape={shape}"
+                with self.assertRaises(self.mod.SkylightAuthError) as ctx:
+                    await self.api._refresh_access_token()
+                self.assertIn("non-JSON", str(ctx.exception))
+                self.assertNotIn("SECRET", str(ctx.exception))
+                self.assertNotIn("access_token", str(ctx.exception))
+                with self.assertRaises(self.mod.SkylightAuthError) as ctx2:
+                    await self.mod.exchange_authorization_code(self.session, "code", "fp")
+                self.assertIn("Code exchange", str(ctx2.exception))
+                self.assertNotIn("SECRET", str(ctx2.exception))
+                with self.assertRaises(self.mod.SkylightAuthError) as ctx3:
+                    await self.mod.exchange_refresh_token(self.session, "refresh", "fp")
+                self.assertIn("Refresh exchange", str(ctx3.exception))
+                self.assertNotIn("SECRET", str(ctx3.exception))
+        self.mod.OAUTH_URL = self._old_oauth
+
+    async def test_a_credentials_body_with_leading_junk_is_not_echoed_either(self):
+        async def junky():
+            return "Notice: x" + '{"data": {"credentials": {"access_key_id": "SECRET-KEY"}}}'
+        self.api.get_cloud_upload_credentials = junky  # type: ignore[method-assign]
+        with self.assertRaises(Exception) as ctx:
+            await self.api.upload_media(["f1"], b"bytes", "jpg", "image/jpeg")
         self.assertNotIn("SECRET", str(ctx.exception))
-        with self.assertRaises(self.mod.SkylightAuthError) as ctx2:
-            await self.mod.exchange_authorization_code(self.session, "code", "fp")
-        self.assertNotIn("SECRET", str(ctx2.exception))
-        self.assertIn("Code exchange", str(ctx2.exception))
 
     async def test_the_code_exchange_surfaces_an_html_page_as_an_auth_error(self):
         # The config flow lands here after a re-auth prompt; it must not traceback.
         for shape in (None, "list"):
             with self.subTest(shape=shape):
-                self.mod.OAUTH_URL = self._old_oauth.replace("OAUTH", "") if False else self.mod.OAUTH_URL.split("?")[0] + (f"?shape={shape}" if shape else "")
+                self.mod.OAUTH_URL = self._fake_oauth + (f"?shape={shape}" if shape else "")
                 with self.assertRaises(self.mod.SkylightAuthError) as ctx:
                     await self.mod.exchange_authorization_code(self.session, "code", "fp")
                 self.assertIn("Code exchange", str(ctx.exception))
         self.mod.OAUTH_URL = self._old_oauth
 
     async def test_a_present_but_null_refresh_token_keeps_the_old_one(self):
-        def fake_json(text, what):
-            return {"access_token": "new", "refresh_token": None}
-        orig = self.mod._oauth_json
-        self.mod._oauth_json = fake_json
-        try:
-            await self.api._refresh_access_token()
-        finally:
-            self.mod._oauth_json = orig
-        self.assertEqual(self.api._access_token, "new")
+        # Served by the fake for real, through the parser it guards.
+        self.mod.OAUTH_URL = self._fake_oauth + "?shape=null_refresh"
+        seen = []
+
+        async def persist(access, refresh, fingerprint):
+            seen.append((access, refresh))
+
+        self.api._token_update_cb = persist
+        await self.api._refresh_access_token()
+        self.assertEqual(self.api._access_token, "new-access")
         self.assertEqual(self.api._refresh_token, "refresh")
+        self.assertEqual(seen, [("new-access", "refresh")])
 
     async def test_a_credentials_field_of_the_wrong_type_is_an_api_error(self):
         async def shaped():
@@ -477,10 +505,15 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("malformed", str(ctx.exception))
 
     async def test_a_collection_200_of_the_wrong_shape_is_an_api_error(self):
-        for path, call in (("/api/frames", self.api.get_frames), ("/api/frames/f1/devices", lambda: self.api.get_devices("f1"))):
+        calls = {
+            "/api/frames": self.api.get_frames,
+            "/api/frames/f1/devices": lambda: self.api.get_devices("f1"),
+            "/api/frames/f1/devices/d1/alarms": lambda: self.api.get_alarms("f1", "d1"),
+        }
+        for path, call in calls.items():
             with self.subTest(path=path):
                 async def list_body(method, p, **kw):
-                    return await self.api._request("GET", "/api/frames/f1/messages?page_token=t2") if False else []
+                    return []
                 orig = self.api._request
                 self.api._request = list_body  # type: ignore[method-assign]
                 try:
@@ -489,6 +522,34 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("unexpected shape", str(ctx.exception))
                 finally:
                     self.api._request = orig
+
+    async def test_rows_that_are_not_objects_are_dropped_not_tracebacks(self):
+        calls = {
+            self.api.get_frames: "/api/frames",
+            (lambda: self.api.get_devices("f1")): "/api/frames/f1/devices",
+            (lambda: self.api.get_alarms("f1", "d1")): "/api/frames/f1/devices/d1/alarms",
+        }
+        for call, path in calls.items():
+            with self.subTest(path=path):
+                async def odd_rows(method, p, **kw):
+                    return {"data": ["x", 42, None, {"id": "ok", "attributes": "bright"}, {"id": "ok2", "attributes": ["a"]}]}
+                orig = self.api._request
+                self.api._request = odd_rows  # type: ignore[method-assign]
+                try:
+                    rows = await call()
+                finally:
+                    self.api._request = orig
+                self.assertEqual([r["id"] for r in rows], ["ok", "ok2"])
+                if "attributes" in rows[0]:  # get_frames rows are {id, name}
+                    self.assertTrue(all(r["attributes"] == {} for r in rows))
+
+    async def test_a_bracketed_bucket_is_an_api_error_not_a_signer_traceback(self):
+        async def shaped():
+            return {"data": {"credentials": {"access_key_id": "a", "secret_access_key": "s", "session_token": "t"}, "bucket": "a[b", "region": "r", "key_prefix": "p"}}
+        self.api.get_cloud_upload_credentials = shaped  # type: ignore[method-assign]
+        with self.assertRaises(self.mod.SkylightAPIError) as ctx:
+            await self.api.upload_media(["f1"], b"bytes", "jpg", "image/jpeg")
+        self.assertIn("malformed", str(ctx.exception))
 
 
 if __name__ == "__main__":

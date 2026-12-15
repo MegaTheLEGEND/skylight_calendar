@@ -148,17 +148,28 @@ class SkylightAPIError(Exception):
     record id is refused (see ``_id`` and ``_PATH_RE``)."""
 
 
-def _body_hint(text: str) -> str:
-    """Describe an unexpected body WITHOUT echoing it.
+_BUCKET_RE = _re.compile(r"[a-z0-9][a-z0-9.-]*")
 
-    JSON-looking text may be a valid token document with trailing junk (a
-    PHP notice, a WAF script tag) — the same "keys only" rule as the code
-    exchange: never print a body that could carry a live token. Anything
-    else (HTML, plain text) is quoted, escaped and short.
+
+def _body_hint(text: str) -> str:
+    """Describe an unexpected body by length and character class — never by content.
+
+    A 200 from the OAuth endpoint or the credentials route can hold live
+    tokens even when it does not parse: trailing junk, a leading PHP notice,
+    a UTF-8 BOM. So no branch of this function may quote the body.
     """
-    if text.lstrip()[:1] in ("{", "["):
+    first = text.lstrip("\ufeff \t\r\n")[:1]
+    if first == "<":
+        return f"an HTML page ({len(text)} bytes)"
+    if first in ("{", "["):
         return f"{len(text)} bytes starting with JSON"
-    return repr(text[:80])
+    return f"{len(text)} bytes of non-JSON text"
+
+
+def _attrs(obj: Any) -> dict:
+    """The ``attributes`` object of a row, or ``{}`` when it is not an object."""
+    attrs = obj.get("attributes") if isinstance(obj, dict) else None
+    return attrs if isinstance(attrs, dict) else {}
 
 
 def _parse_json(text: str, what: str) -> Any:
@@ -175,17 +186,20 @@ def _parse_json(text: str, what: str) -> Any:
         raise SkylightAPIError(f"{what} → 200 with a non-JSON body: {_body_hint(text)}") from err
 
 
-def _data_rows(resp: Any, what: str) -> list:
-    """The ``data`` list of a collection response; any other shape is an API error.
+def _data_rows(resp: Any, what: str) -> list[dict]:
+    """The ``data`` rows of a collection response, each an object.
 
     A 200 whose body is a JSON list or ``null`` would otherwise fail later with
-    a bare ``AttributeError`` on ``.get``.
+    a bare ``AttributeError`` on ``.get``; that is an API error. Rows that are
+    not objects are dropped — a partial or odd feed must not take the rest of
+    the collection down with it.
     """
-    if isinstance(resp, dict):
-        rows = resp.get("data", [])
-        if isinstance(rows, list):
-            return rows
-    raise SkylightAPIError(f"{what} → 200 with an unexpected shape ({type(resp).__name__})")
+    if not isinstance(resp, dict):
+        raise SkylightAPIError(f"{what} → 200 with an unexpected shape ({type(resp).__name__})")
+    rows = resp.get("data", [])
+    if not isinstance(rows, list):
+        raise SkylightAPIError(f"{what} → 200 with an unexpected shape (data is {type(rows).__name__})")
+    return [row for row in rows if isinstance(row, dict)]
 
 
 def _oauth_json(text: str, what: str) -> dict:
@@ -522,7 +536,7 @@ class SkylightAPI:
         out = []
         for item in rows:
             fid = item.get("id")
-            attrs = item.get("attributes", {}) or {}
+            attrs = _attrs(item)
             name = attrs.get("household_name") or attrs.get("name")
             if fid:
                 out.append({"id": str(fid), "name": name or f"Skylight Frame {fid}"})
@@ -543,7 +557,7 @@ class SkylightAPI:
         path = f"/api/frames/{_id(frame_id)}/devices"
         rows = _data_rows(await self._request("GET", path, cacheable=True), f"GET {path}")
         return [
-            {"id": str(d.get("id")), "attributes": d.get("attributes", {}) or {}}
+            {"id": str(d.get("id")), "attributes": _attrs(d)}
             for d in rows
             if d.get("id") is not None
         ]
@@ -588,7 +602,7 @@ class SkylightAPI:
         path = f"/api/frames/{_id(frame_id)}/devices/{_id(device_id)}/alarms"
         rows = _data_rows(await self._request("GET", path), f"GET {path}")
         return [
-            {"id": str(a.get("id")), "attributes": a.get("attributes", {}) or {}}
+            {"id": str(a.get("id")), "attributes": _attrs(a)}
             for a in rows
             if a.get("id") is not None
         ]
@@ -1236,6 +1250,15 @@ class SkylightAPI:
             missing = [k for k in ("access_key_id", "secret_access_key", "session_token") if k not in creds]
             if missing:
                 raise KeyError(", ".join(missing))
+            if not isinstance(prefix, str) or not prefix:
+                raise TypeError("key_prefix must be a non-empty string")
+            if not all(isinstance(v, str) and _BUCKET_RE.fullmatch(v) for v in (bucket, region)):
+                # A tampered or odd response must not steer the signed PUT to
+                # another host (S7 note) — and a bracket would blow up in the
+                # URL parser inside the signer, outside this except.
+                raise TypeError("bucket and region must be plain host labels")
+            if not all(isinstance(creds[k], str) and creds[k] for k in ("access_key_id", "secret_access_key", "session_token")):
+                raise TypeError("credentials must be non-empty strings")
         except (KeyError, TypeError, AttributeError) as err:
             # A 200 with an unexpected shape must not surface as a bare
             # KeyError/TypeError/AttributeError; name the call and what failed.
