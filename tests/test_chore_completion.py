@@ -154,10 +154,21 @@ class CompletionTests(unittest.IsolatedAsyncioTestCase):
                 await self.scope["_complete_chore"](api, "111", self.schema({"chore_id": "12345", "category_id": "67890"}))
             api.complete_chore.assert_not_awaited()
 
-    async def test_own_assigned_chore_accepted(self):
+    async def test_own_assigned_chore_accepted_without_category_id(self):
+        # Live 2026-12-15: Skylight answers 422 {"errors":{"category_id":["must be blank"]}}
+        # for a chore that already has an assignee — the member is the chore's own.
         api = self.api(up_for_grabs=False, category_id="67890")
         await self.scope["_complete_chore"](api, "111", self.schema({"chore_id": "12345", "category_id": "67890"}))
-        api.complete_chore.assert_awaited_once()
+        api.complete_chore.assert_awaited_once_with(
+            "111", "12345", "2025-01-01", None, instance_time=None, category_id=None
+        )
+
+    async def test_up_for_grabs_completion_names_its_recipient(self):
+        api = self.api(up_for_grabs=True)
+        await self.scope["_complete_chore"](api, "111", self.schema({"chore_id": "12345", "assignee": "Alex"}))
+        api.complete_chore.assert_awaited_once_with(
+            "111", "12345", "2025-01-01", None, instance_time=None, category_id="67890"
+        )
 
     async def test_timeout_and_rejection_are_not_retried(self):
         for error in (TimeoutError(), SkylightAPIError("422")):

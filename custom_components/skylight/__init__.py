@@ -1205,7 +1205,12 @@ async def _complete_chore(
         raise HomeAssistantError("Chore is assigned to a different family member")
     await api.complete_chore(
         frame_id, series_id, completed_on.isoformat(), instance_date,
-        instance_time=instance_time, category_id=category_id,
+        instance_time=instance_time,
+        # Only an up-for-grabs completion names its recipient. For a chore
+        # that already has an assignee Skylight rejects the field outright
+        # (422 "category_id must be blank", seen live) — the member is the
+        # chore's own, and the check above has already confirmed it matches.
+        category_id=category_id if attrs.get("up_for_grabs") else None,
     )
 
 
