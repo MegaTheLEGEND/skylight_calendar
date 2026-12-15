@@ -259,6 +259,10 @@ def _meal_slots(data: dict) -> list[tuple[str, str]]:
     dead sensors in every other home. When the list can't be fetched the
     result is empty — no slot sensors at setup (reload the integration once
     Skylight answers), and meal rows fall back to the label ``Other``.
+
+    A slot the household switched off in the Skylight app (``enabled: false``
+    on its category) gets no sensor either; only an explicit ``False``
+    disables, a missing flag counts as enabled.
     """
     raw = (data or {}).get("meal_categories")
     rows: list[tuple[int, str, str]] = []
@@ -269,7 +273,7 @@ def _meal_slots(data: dict) -> list[tuple[str, str]]:
             cid = str(cat.get("id") or "")
             attrs = cat.get("attributes", {}) or {}
             label = str(attrs.get("label") or "").strip()
-            if cid and label:
+            if cid and label and attrs.get("enabled") is not False:
                 position = attrs.get("position")
                 rows.append((position if isinstance(position, int) else 99, cid, label))
     if not rows:

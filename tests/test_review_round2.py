@@ -89,6 +89,32 @@ class MealSlotsTests(unittest.TestCase):
             with self.subTest(slot_names=slot_names):
                 self.assertEqual(enrich(meal, {}, {}, slot_names)["category"], "Other")
 
+    def test_a_slot_disabled_in_the_app_gets_no_sensor(self):
+        # Wire shape (2026-12-15): each category carries `enabled`. A household
+        # that turns a slot off in the Skylight app must not get an always-none
+        # sensor for it. Only an explicit False disables; a missing flag means
+        # enabled (parity with older payload shapes).
+        cats = other_account_categories()
+        cats["data"].append({"id": "7000004", "type": "meal_category",
+                             "attributes": {"label": "Snack", "position": 3, "enabled": False}})
+        cats["data"][0]["attributes"]["enabled"] = True  # explicit True is fine
+        cats["data"][1].pop("attributes")  # malformed entry: skipped as before
+        cats["data"][1] = {"id": "7000001", "type": "meal_category",
+                           "attributes": {"label": "Breakfast", "position": 0}}  # no flag: enabled
+        slots = self.scope["_meal_slots"]({"meal_categories": cats})
+        self.assertEqual(slots, [("7000001", "Breakfast"), ("7000002", "Lunch"), ("7000003", "Dinner")])
+        self.assertNotIn("7000004", self.scope["_meal_slot_names"]({"meal_categories": cats}))
+
+    def test_only_disabled_slots_means_no_sensors(self):
+        cats = {"data": [{"id": "1", "type": "meal_category", "attributes": {"label": "X", "position": 0, "enabled": False}}]}
+        self.assertEqual(self.scope["_meal_slots"]({"meal_categories": cats}), [])
+
+    def test_meals_filing_into_a_disabled_slot_read_as_other(self):
+        cats = {"data": [{"id": "1", "type": "meal_category", "attributes": {"label": "Snack", "position": 0, "enabled": False}}]}
+        names = self.scope["_meal_slot_names"]({"meal_categories": cats})
+        meal = {"id": "9", "attributes": {"summary": "Chips"}, "relationships": {"meal_category": {"data": {"id": "1"}}}}
+        self.assertEqual(self.scope["_enrich_meal"](meal, {}, {}, names)["category"], "Other")
+
     def test_meal_category_resolves_through_the_frame_slots(self):
         enrich = self.scope["_enrich_meal"]
         meal = {"id": "1", "attributes": {"summary": "Tacos"},

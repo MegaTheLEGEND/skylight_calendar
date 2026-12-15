@@ -156,7 +156,7 @@ Entity IDs are built from your frame's name and each family member's name. The e
 | `sensor.<person>_chores_today` | Number of chores for that person | Same `chores[]` as above, for that person only |
 | `sensor.<frame>_meals_today` | Number of meals | `meals[]` (id, summary, category, recipe_title, recipe_description, note, recurrence_rrule, instances) and `by_slot` |
 | `sensor.<frame>_all_meals` | Number of meals this week | `meals[]` (same fields as `meals_today` plus `dates[]`, the in-window occurrence dates) and `by_slot`, `by_date` |
-| `sensor.<frame>_breakfast_today`, `_lunch_today`, `_dinner_today`, `_snack_today` | Meal names separated by commas, or `none` | `category_id` (this slot's ID on your frame — what `meal_category_id` wants in `plan_meal` and `create_recipe`; IDs differ per account) and full details in `meals[]` |
+| `sensor.<frame>_breakfast_today`, `_lunch_today`, `_dinner_today`, `_snack_today` | Meal names separated by commas, or `none` | `category_id` (this slot's ID on your frame — what `meal_category_id` wants in `plan_meal` and `create_recipe`; IDs differ per account) and full details in `meals[]` A slot you switched off in the Skylight app has no sensor. |
 | `sensor.<person>_stars` | Current star balance | One per family member |
 | `sensor.<frame>_task_box` | Number of items | `items[]`: reusable chore templates the frame picks from when adding a chore (summary, emoji, reward_points, routine) |
 | `image.<frame>_latest_photo` | Most recent photo | Skylight only returns photos sent by the account you signed in with, not photos other people sent to the same frame. |
