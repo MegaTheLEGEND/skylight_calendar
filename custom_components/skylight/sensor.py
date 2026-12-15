@@ -15,7 +15,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .const import DOMAIN, MEAL_CATEGORY_NAMES
+from .const import DOMAIN
 from .coordinator import SkylightSensorCoordinator
 from .entity import SkylightDeviceEntity
 
@@ -49,7 +49,9 @@ async def async_setup_entry(
         )
 
     # Per-slot meal sensors (Breakfast/Lunch/Dinner/Snack) — always present so cards work
-    # even when no meal is planned for a slot. The IDs are the frame's own.
+    # even when no meal is planned for a slot. The IDs are the frame's own; if the
+    # frame's categories could not be fetched before setup there is nothing to create
+    # yet, and a reload once Skylight answers adds them.
     for cat_id, label in _meal_slots(coord.data or {}):
         entities.append(
             SkylightMealSlotSensor(coord, frame_id, frame_name, cat_id, label)
@@ -209,7 +211,7 @@ def _enrich_meal(
         "date": _meal_when(attrs),
         "category_id": cat_id,
         "category": cat_label
-        or (slot_names or MEAL_CATEGORY_NAMES).get(str(cat_id or ""), "Other"),
+        or (slot_names or {}).get(str(cat_id or ""), "Other"),
         "recipe_id": recipe_id,
         "recipe_title": recipe_title,
         "recipe_description": recipe_desc,
@@ -252,9 +254,11 @@ def _meal_slots(data: dict) -> list[tuple[str, str]]:
     """The frame's meal slots as ``(category_id, label)``, in the frame's order.
 
     Skylight assigns different category IDs per account, so the slots come from
-    the frame itself (``get_meal_categories``, cached by the coordinator). The
-    well-known IDs in ``MEAL_CATEGORY_NAMES`` are only a fallback for when that
-    list couldn't be fetched, so a transient failure never blanks the sensors.
+    the frame itself (``get_meal_categories``, cached by the coordinator).
+    There is deliberately no fallback: hard-coded IDs would be one household's,
+    dead sensors in every other home. When the list can't be fetched the
+    result is empty — no slot sensors at setup (reload the integration once
+    Skylight answers), and meal rows fall back to the label ``Other``.
     """
     raw = (data or {}).get("meal_categories")
     rows: list[tuple[int, str, str]] = []
@@ -269,7 +273,7 @@ def _meal_slots(data: dict) -> list[tuple[str, str]]:
                 position = attrs.get("position")
                 rows.append((position if isinstance(position, int) else 99, cid, label))
     if not rows:
-        return list(MEAL_CATEGORY_NAMES.items())
+        return []
     rows.sort()
     return [(cid, label) for _, cid, label in rows]
 
