@@ -94,6 +94,40 @@ class SingleFlightTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0.01)
         self.assertEqual(coord._inflight, {})
 
+    async def test_an_abandoned_failing_fetch_does_not_log_never_retrieved(self):
+        """Creator cancelled, nobody else waiting, the fetch then raises.
+
+        shield removes its own inner done-callback when the awaiting side is
+        cancelled mid-flight, so the done callback's exception() call is the
+        only thing retrieving the result; without it the loop logs "Task
+        exception was never retrieved" when the task is collected.
+        """
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def late_failure(key, start, end):
+            started.set()
+            await release.wait()
+            raise RuntimeError("late boom")
+
+        coord = self.coordinator(late_failure)
+        loop = asyncio.get_running_loop()
+        logged = []
+        loop.set_exception_handler(lambda _loop, ctx: logged.append(ctx.get("message") or ""))
+        try:
+            creator = asyncio.create_task(coord.async_fetch_events(date(2030, 1, 1), date(2030, 1, 7)))
+            await asyncio.wait_for(started.wait(), 5)
+            creator.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await creator
+            del creator
+            release.set()
+            await asyncio.sleep(0.01)
+        finally:
+            loop.set_exception_handler(None)
+        self.assertEqual(coord._inflight, {})
+        self.assertEqual([m for m in logged if "never retrieved" in m], [])
+
     async def test_a_failed_shared_fetch_reaches_every_waiter(self):
         async def bad_fetch(key, start, end):
             raise RuntimeError("boom")

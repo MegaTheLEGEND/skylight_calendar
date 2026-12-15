@@ -109,7 +109,8 @@ def _as_float(raw: Any) -> float | None:
     try:
         return float(raw)
     except (TypeError, ValueError):
-        _LOGGER.debug("Skylight sent a non-numeric value %r for a number entity", raw)
+        # Bounded: a frame value is never a secret, but never log an unbounded structure either.
+        _LOGGER.debug("Skylight sent a non-numeric value %.64r for a number entity", raw)
         return None
 
 
