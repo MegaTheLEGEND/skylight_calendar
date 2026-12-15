@@ -221,6 +221,33 @@ get_events:
       selector:
         text: {}
 
+get_meals:
+  name: Get meals
+  description: >-
+    List planned meals between two dates with their slot, recipe and per-date counts.
+    The ranged companion to the All meals sensor.
+  fields:
+    start:
+      name: Start
+      description: >-
+        First day to list. Defaults to today.
+      selector:
+        date: {}
+    end:
+      name: End
+      description: >-
+        Last day to list (inclusive). Defaults to 6 days after Start.
+      selector:
+        date: {}
+    slot:
+      name: Slot
+      description: >-
+        Only meals in this slot, by its label on the frame (Breakfast, Dinner, …) or its category ID.
+        Case-insensitive.
+      selector:
+        text: {}
+    frame_id: *frame_id
+
 get_rewards:
   name: Get rewards
   description: >-

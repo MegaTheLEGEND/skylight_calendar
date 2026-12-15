@@ -28,7 +28,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 
-from .api import SkylightAPI, SkylightAPIError, SkylightAuthError
+from .api import SkylightAPI, SkylightAPIError, SkylightAuthError, _data_rows
 from .buddy import SkylightBuddyCoordinator
 from .chore_ids import split_chore_uid
 from .const import (
@@ -62,6 +62,13 @@ from .coordinator import (
     SkylightSensorCoordinator,
 )
 from .errors import raise_write_error
+from .sensor import (
+    _all_meal_rows,
+    _enrich_meal,
+    _meal_category_id,
+    _meal_included_maps,
+    _meal_slots,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -252,6 +259,7 @@ SERVICE_CREATE_EVENT = "create_event"
 SERVICE_UPDATE_EVENT = "update_event"
 SERVICE_DELETE_EVENT = "delete_event"
 SERVICE_GET_EVENTS = "get_events"
+SERVICE_GET_MEALS = "get_meals"
 SERVICE_GET_REWARDS = "get_rewards"
 SERVICE_GET_CALENDARS = "get_calendars"
 SERVICE_GET_PHOTOS = "get_photos"
@@ -383,6 +391,15 @@ GET_EVENTS_SCHEMA = vol.Schema(
         vol.Optional("start"): cv.date,
         vol.Optional("end"): cv.date,
         vol.Optional("query"): cv.string,
+        **_FRAME_ID_FIELD,
+    }
+)
+
+GET_MEALS_SCHEMA = vol.Schema(
+    {
+        vol.Optional("start"): cv.date,
+        vol.Optional("end"): cv.date,
+        vol.Optional("slot"): cv.string,
         **_FRAME_ID_FIELD,
     }
 )
@@ -927,6 +944,64 @@ async def _get_events(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) 
     return {"events": events}
 
 
+async def _get_meals(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> dict:
+    """Planned meals between two dates, with slot, recipe and per-date counts.
+
+    The ranged companion to the ``all_meals`` sensor: same row shape, so a
+    template written against the sensor's ``meals`` attribute works here.
+    ``api.get_meals`` already accepts any range; the rows are the frame's
+    (slot labels come from its own categories, never a fallback table).
+    """
+    start: date = data.get("start") or dt_util.now().date()
+    end: date = data.get("end") or start + timedelta(days=6)
+    if end < start:
+        raise HomeAssistantError("end must not be before start.")
+    raw = await api.get_meals(frame_id, start.isoformat(), end.isoformat())
+    rows = _data_rows(raw, "meals/sittings")
+    categories = await api.get_meal_categories(frame_id)
+    included = raw.get("included")
+    bundle = {
+        "meals": rows,
+        "meals_included": [i for i in included if isinstance(i, dict)] if isinstance(included, list) else [],
+        "meal_categories": categories,
+    }
+    cats, recipes = _meal_included_maps(bundle)
+    slot_names = dict(_meal_slots(bundle))
+    # Every category the frame lists, enabled or not: a slot the household
+    # switched off gets no sensor (_meal_slots skips it) but a meal sitting
+    # in it is still planned, so it must still read with its real label.
+    category_rows = categories.get("data") if isinstance(categories, dict) else None
+    labels = {
+        str(c.get("id")): str((c.get("attributes") or {}).get("label") or "")
+        for c in (category_rows if isinstance(category_rows, list) else [])
+        if isinstance(c, dict) and c.get("id")
+    }
+    wanted = str(data.get("slot") or "").strip().casefold()
+    by_slot: dict[str, int] = {
+        label: 0 for label in dict.fromkeys([*slot_names.values(), *labels.values()]) if label
+    }
+    by_date: dict[str, int] = {}
+    meals: list[dict[str, Any]] = []
+    for m, dates in _all_meal_rows(bundle, start.isoformat(), end.isoformat()):
+        cat_id = _meal_category_id(m) or ""
+        # A slot the household switched off gets no sensor (_meal_slots skips
+        # it) but a meal sitting in it is still planned: use the label the
+        # frame sent in `included` rather than "Other".
+        included_label = str(((cats.get(cat_id) or {}).get("attributes") or {}).get("label") or "")
+        slot = slot_names.get(cat_id) or labels.get(cat_id) or included_label or "Other"
+        if wanted and wanted not in (slot.casefold(), cat_id.casefold()):
+            continue
+        by_slot[slot] = by_slot.get(slot, 0) + 1
+        for d in dates:
+            by_date[d] = by_date.get(d, 0) + 1
+        entry = _enrich_meal(m, cats, recipes, slot_names)
+        entry["slot"] = slot
+        entry["dates"] = dates
+        meals.append(entry)
+    meals.sort(key=lambda e: (e["dates"][0] if e["dates"] else "", e["slot"]))
+    return {"meals": meals, "by_slot": by_slot, "by_date": dict(sorted(by_date.items()))}
+
+
 def _reward_category_id(reward: Mapping[str, Any]) -> str:
     """The family member a reward belongs to: Skylight gives each reward one category."""
     rel = ((reward.get("relationships") or {}).get("category") or {}).get("data")
@@ -1296,6 +1371,7 @@ _WRITE_SERVICES: tuple[tuple[str, vol.Schema, str, ServiceAction], ...] = (
 _ALL_SERVICES = (
     SERVICE_UPLOAD_MEDIA,
     SERVICE_GET_EVENTS,
+    SERVICE_GET_MEALS,
     SERVICE_GET_REWARDS,
     SERVICE_GET_CALENDARS,
     SERVICE_GET_PHOTOS,
@@ -1489,6 +1565,23 @@ def _async_register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(
         DOMAIN, SERVICE_GET_EVENTS, _handle_get_events,
         schema=GET_EVENTS_SCHEMA, supports_response=SupportsResponse.ONLY,
+    )
+
+    async def _handle_get_meals(call: ServiceCall) -> ServiceResponse:
+        entry_data = _resolve_entry(hass, call.data.get("frame_id"))
+        await _async_authorize_frame_write(hass, call, entry_data["frame_id"])
+        try:
+            return await _get_meals(entry_data["api"], entry_data["frame_id"], call.data)
+        except (SkylightAPIError, SkylightAuthError) as err:
+            raise_write_error(
+                err,
+                auth_action="fetching meals",
+                api_message=f"Skylight rejected {DOMAIN}.get_meals: {err}",
+            )
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_GET_MEALS, _handle_get_meals,
+        schema=GET_MEALS_SCHEMA, supports_response=SupportsResponse.ONLY,
     )
 
     async def _handle_get_rewards(call: ServiceCall) -> ServiceResponse:

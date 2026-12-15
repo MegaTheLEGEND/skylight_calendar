@@ -169,12 +169,12 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
     def test_registration_inventory_and_idempotence(self):
         rig = Rig(self.scope)
         # get_events, get_rewards, get_calendars and get_photos are read-only (response actions), so they aren't in the write inventory.
-        self.assertEqual(set(name for domain, name in rig.hass.services.handlers), set(EXPECTED_METHODS) | {'get_events', 'get_rewards', 'get_calendars', 'get_photos'})
+        self.assertEqual(set(name for domain, name in rig.hass.services.handlers), set(EXPECTED_METHODS) | {'get_events', 'get_meals', 'get_rewards', 'get_calendars', 'get_photos'})
         self.assertEqual(len(self.scope['_WRITE_SERVICES']), len(EXPECTED_METHODS) - 1)
         before = dict(rig.hass.services.handlers)
         rig.scope['_async_register_services'](rig.hass)
         self.assertEqual(before, rig.hass.services.handlers)
-        self.assertEqual(len(rig.hass.services.schemas), len(EXPECTED_METHODS) + 4)
+        self.assertEqual(len(rig.hass.services.schemas), len(EXPECTED_METHODS) + 5)
 
     def test_registry_key_uses_actual_aggregate_calendar_constructor(self):
         tree = ast.parse((SOURCE / 'custom_components/skylight/calendar.py').read_text(encoding='utf-8'))
