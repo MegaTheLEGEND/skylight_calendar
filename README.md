@@ -382,7 +382,7 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 | `skylight.complete_chore` | Complete a chore and credit a chosen family member, including up-for-grabs chores. |
 | `skylight.delete_chore` | Permanently delete a chore, including every occurrence of a repeating one. |
 | `skylight.create_task` | Add an unscheduled item to the Task Box. |
-| `skylight.create_list` | Create a shopping or to-do list. Skylight requires a colour: it defaults to Cyan, and any Skylight palette name (Sprout, Blue, Coral, …) or hex value is accepted (matched without regard to case or spaces); anything else is refused before the list is created. |
+| `skylight.create_list` | Create a shopping or to-do list. Skylight requires a colour: it defaults to Cyan, and any Skylight palette name (Sprout, Blue, Coral, …) or hex value is accepted (matched without regard to case or surrounding spaces); anything else is refused before the list is created. |
 | `skylight.delete_list` | Permanently delete a list and its items. |
 | `skylight.delete_photo` | Permanently delete one uploaded photo or video from the frame. |
 | `skylight.create_reward` | Add a reward that can be bought with stars. Skylight stores one reward per family member, so this creates one per ID given. |

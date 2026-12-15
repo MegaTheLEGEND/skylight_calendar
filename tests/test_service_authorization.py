@@ -9,13 +9,15 @@ Test calls represent already validated ServiceCall data. HA dispatch, schemas,
 permission-policy implementation, filesystem and vendor operations are stubbed.
 """
 from __future__ import annotations
+
 import ast
-from datetime import date, datetime
 import logging
 import mimetypes
+import re
+import unittest
+from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace as NS
-import unittest
 
 from test_write_error_translation import load_raise_write_error
 
@@ -59,7 +61,7 @@ def load_exact_nodes():
     for node in tree.body:
         if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (node.name in function_names or node.name == '_list_color')) or (
             isinstance(node, ast.ClassDef) and node.name == 'UploadPathNotAllowed'
-        ) or (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == '_DEFAULT_LIST_COLOR' for t in node.targets)):
+        ) or (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in {'_DEFAULT_LIST_COLOR', '_HEX_RE'} for t in node.targets)):
             nodes.append(node)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -67,7 +69,7 @@ def load_exact_nodes():
                 nodes.append(node)
     future = ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0)
     module = ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[]))
-    scope = {'DOMAIN': 'skylight', 'POLICY_CONTROL': 'control', 'HomeAssistantError': HomeAssistantError, 'Unauthorized': Unauthorized, 'UnknownUser': UnknownUser, 'SkylightAPIError': SkylightAPIError, 'SkylightAuthError': SkylightAuthError, 'raise_write_error': load_raise_write_error(HomeAssistantError), 'date': date, 'timedelta': __import__('datetime').timedelta, 'datetime': datetime, 'SupportsResponse': NS(ONLY='only'), 'dt_util': NS(now=lambda: datetime(2025,1,1), get_default_time_zone=lambda: 'UTC'), 'mimetypes': mimetypes, '_LOGGER': logging.getLogger('offline'), 'split_chore_uid': load_chore_ids().split_chore_uid}
+    scope = {'re': re, 'DOMAIN': 'skylight', 'POLICY_CONTROL': 'control', 'HomeAssistantError': HomeAssistantError, 'Unauthorized': Unauthorized, 'UnknownUser': UnknownUser, 'SkylightAPIError': SkylightAPIError, 'SkylightAuthError': SkylightAuthError, 'raise_write_error': load_raise_write_error(HomeAssistantError), 'date': date, 'timedelta': __import__('datetime').timedelta, 'datetime': datetime, 'SupportsResponse': NS(ONLY='only'), 'dt_util': NS(now=lambda: datetime(2025,1,1), get_default_time_zone=lambda: 'UTC'), 'mimetypes': mimetypes, '_LOGGER': logging.getLogger('offline'), 'split_chore_uid': load_chore_ids().split_chore_uid}
     for node in ast.walk(module):
         if isinstance(node, ast.Name) and node.id.endswith('_SCHEMA'):
             scope[node.id] = object()
@@ -230,9 +232,11 @@ def add_case(service, scenario, kwargs, denied):
             await rig.call(service)
             calls = [x[1] for x in rig.log if x[0] == 'api']
             self.assertIn(EXPECTED_METHODS[service], calls)
-            # Every frame-scoped call must target frame_a; the account-wide
-            # palette lookup (create_list's colour) takes no frame argument.
-            for effect in (x for x in rig.log if x[0] == 'api' and x[2]):
+            # Every frame-scoped call must target frame_a. The account-wide
+            # palette lookup (create_list's colour) takes no frame argument;
+            # exclude it by NAME — filtering on positional args would also skip
+            # keyword-only calls such as upload_media and disable its check.
+            for effect in (x for x in rig.log if x[0] == 'api' and x[1] != 'get_colors'):
                 if service == 'upload_media':
                     self.assertEqual(effect[3]['frame_ids'], ['frame_a'])
                 else:

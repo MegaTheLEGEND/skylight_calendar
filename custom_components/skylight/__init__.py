@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from datetime import date, datetime, timedelta
 import logging
 import mimetypes
+import re
 from pathlib import Path
 from typing import Any
 
@@ -1080,6 +1081,7 @@ async def _create_task(api: SkylightAPI, frame_id: str, data: Mapping[str, Any])
 
 
 _DEFAULT_LIST_COLOR = "Cyan"
+_HEX_RE = re.compile(r"#[0-9A-Fa-f]{6}")  # a palette hex as Skylight writes it
 
 
 async def _list_color(api: SkylightAPI, color: str | None) -> str:
@@ -1107,7 +1109,7 @@ async def _list_color(api: SkylightAPI, color: str | None) -> str:
         if not isinstance(name, str) or not isinstance(hex_value, str):
             continue
         name, hex_value = name.strip(), hex_value.strip()
-        if not name or not hex_value.startswith("#"):
+        if not name or not _HEX_RE.fullmatch(hex_value):
             continue
         by_key[name.lower()] = hex_value
         by_key[hex_value.lower()] = hex_value
@@ -1119,7 +1121,7 @@ async def _list_color(api: SkylightAPI, color: str | None) -> str:
     resolved = by_key.get(str(color).strip().lower())
     if resolved is None:
         raise HomeAssistantError(
-            f"Color '{color}' is not in the Skylight palette. Use a palette name or hex value: "
+            f"Colour '{color}' is not in the Skylight palette. Use a palette name or hex value: "
             + ", ".join(titles.values())
         )
     return resolved

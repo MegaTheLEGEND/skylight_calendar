@@ -17,6 +17,7 @@ the same rules the live one does.
 from __future__ import annotations
 
 import ast
+import re
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
@@ -56,12 +57,13 @@ def load_handlers() -> dict:
     picked = []
     for node in tree.body:
         if isinstance(node, ast.AsyncFunctionDef) and node.name in wanted or isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == "_DEFAULT_LIST_COLOR" for t in node.targets
+            isinstance(t, ast.Name) and t.id in {"_DEFAULT_LIST_COLOR", "_HEX_RE"} for t in node.targets
         ):
             picked.append(node)
     missing = wanted - {n.name for n in picked if hasattr(n, "name")}
     assert not missing, f"handler pieces missing from __init__.py: {sorted(missing)}"
     ns = {
+        "re": re,
         "Any": Any,
         "Mapping": Mapping,
         "HomeAssistantError": HomeAssistantError,
@@ -190,10 +192,18 @@ class CreateListColorTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_malformed_entries_are_skipped_and_good_ones_still_work(self):
         palette = {"data": ["junk", {"name": 1, "hex": 2}, {"name": "Odd", "hex": "A8D4D3"},
+                            {"name": "Short", "hex": "#A8D4"}, {"name": "Long", "hex": "#A8D4D3FF"},
+                            {"name": "Letters", "hex": "#zzzzzz"}, {"name": "Bare", "hex": "#"},
                             {"name": "Sprout", "hex": " #B6E085 "}, None]}
         api = FakeApi(palette)
         await self.ns["_create_list"](api, "f1", {"label": "x", "kind": "to_do", "color": "sprout"})
         self.assertEqual(api.created[3], "#B6E085")  # hex stripped on the way in
+        for bad in ("odd", "short", "long", "letters", "bare", "#A8D4", "#zzzzzz"):
+            with self.subTest(color=bad):
+                api = FakeApi(palette)
+                with self.assertRaises(HomeAssistantError):
+                    await self.ns["_create_list"](api, "f1", {"label": "x", "kind": "to_do", "color": bad})
+                self.assertIsNone(api.created)
 
     async def test_entries_shaped_as_jsonapi_resources_resolve_too(self):
         palette = {"data": [{"id": "1", "type": "color", "attributes": {"name": "Cyan", "hex": "#A8D4D3"}},
