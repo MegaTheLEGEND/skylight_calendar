@@ -375,6 +375,7 @@ update_chore:
           min: 0
           step: 1
           mode: box
+    frame_id: *frame_id
 
 complete_chore:
   name: Complete chore for a family member
