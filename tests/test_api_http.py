@@ -16,6 +16,7 @@ import types
 import unittest
 import unittest.mock
 from pathlib import Path
+from typing import ClassVar
 
 try:
     from aiohttp import ClientSession, web
@@ -164,7 +165,8 @@ def fake_skylight(log):
         log.append((request.method, request.path, request.headers.get("If-None-Match"), request.headers.get("Authorization")))
         if request.query.get("charset") == "cp1252":
             # a Windows-1252 smart quote in a page declared utf-8: resp.text() would raise
-            return web.Response(body=b"<html>maintenance \x92 page</html>", content_type="text/html", charset="utf-8", headers={"ETag": "\"portal-v1\""})
+            status = int(request.query.get("status", "200"))
+            return web.Response(body=b"<html>maintenance \x92 page</html>", status=status, content_type="text/html", charset="utf-8", headers={"ETag": "\"portal-v1\""})
         return web.Response(text="<html>maintenance</html>", content_type="text/html", headers={"ETag": "\"portal-v1\""})
 
     async def not_modified(request):
@@ -457,6 +459,46 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(self.mod.SkylightAuthError) as ctx3:
             await self.mod.exchange_authorization_code(self.session, "code", "fp")
         self.assertIn("Code exchange", str(ctx3.exception))
+        with self.assertRaises(self.mod.SkylightAuthError) as ctx4:
+            await self.mod.exchange_refresh_token(self.session, "refresh", "fp")
+        self.assertIn("Refresh exchange", str(ctx4.exception))
+        # …and the error-status branch reads the body the same way
+        with self.assertRaises(self.mod.SkylightAPIError) as ctx5:
+            await self.api._request("GET", "/api/html", params={"charset": "cp1252", "status": "503"})
+        self.assertIn("→ 503:", str(ctx5.exception))
+
+    async def test_an_undecodable_s3_error_body_is_an_api_error(self):
+        # The S3 PUT's non-200 branch reads the body too; a response whose
+        # text() raises unless errors="replace" is passed must still map.
+        class FakeResponse:
+            status = 403
+            headers: ClassVar[dict] = {}
+
+            async def text(self, encoding=None, errors="strict"):
+                if errors != "replace":
+                    raise UnicodeDecodeError("utf-8", b"\x92", 0, 1, "invalid start byte")
+                return "<html>\ufffd AccessDenied</html>"
+
+        class FakePut:
+            async def __aenter__(self):
+                return FakeResponse()
+
+            async def __aexit__(self, *exc):
+                return False
+
+        def fake_put(*args, **kwargs):  # session.put returns a context manager, not a coroutine
+            return FakePut()
+
+        async def ok_creds():
+            return await self.api._request("GET", "/api/messages/cloud_upload_credentials")
+
+        with (
+            unittest.mock.patch.object(self.api._session, "put", fake_put),
+            unittest.mock.patch.object(self.api, "get_cloud_upload_credentials", ok_creds),
+            self.assertRaises(self.mod.SkylightAPIError) as ctx,
+        ):
+            await self.api.upload_media(["f1"], b"bytes", "jpg", "image/jpeg")
+        self.assertIn("S3 upload failed 403", str(ctx.exception))
 
     async def test_non_string_tokens_are_an_auth_error_not_a_stored_header(self):
         self.mod.OAUTH_URL = self._fake_oauth + "?shape=odd_tokens"

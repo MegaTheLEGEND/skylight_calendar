@@ -159,11 +159,12 @@ def _body_hint(text: str) -> str:
     a UTF-8 BOM. So no branch of this function may quote the body.
     """
     first = text.lstrip("\ufeff \t\r\n")[:1]
+    size = len(text.encode("utf-8", errors="replace"))
     if first == "<":
-        return f"an HTML page ({len(text)} bytes)"
+        return f"an HTML page ({size} bytes)"
     if first in ("{", "["):
-        return f"{len(text)} bytes starting with JSON"
-    return f"{len(text)} bytes of non-JSON text"
+        return f"{size} bytes starting with JSON"
+    return f"{size} bytes of non-JSON text"
 
 
 def _attrs(obj: Any) -> dict:
