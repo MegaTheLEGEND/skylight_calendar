@@ -73,7 +73,7 @@ create_event:
     category_ids:
       name: Family member IDs
       description: Category IDs to assign, as an alternative to Assignees.
-      example: '["23469502"]'
+      example: '["1234567"]'
       selector:
         object: {}
     description:
@@ -280,7 +280,7 @@ create_chore:
       description: >-
         Category IDs to assign, as an alternative to Assignees. Read them off
         the assignee_id of an existing chore in sensor.<frame>_chores_today.
-      example: '["23469502"]'
+      example: '["1234567"]'
       selector:
         object: {}
     start:

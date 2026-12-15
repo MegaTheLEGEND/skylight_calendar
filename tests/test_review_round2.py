@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import re
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -194,17 +195,61 @@ class SlotIdDocsTests(unittest.TestCase):
 
     def test_id_examples_use_the_placeholder_convention(self):
         # Record IDs (frames, members, slots, recipes) are per-account values;
-        # examples must never carry a real one from any household.
+        # examples must never carry a real one from any household. The guard
+        # covers every shape an example can take: a bare ID, a list-valued
+        # field (category_ids, who) written as a list or as a JSON-looking
+        # string, and a composite ID (chore_id = "<id>-<date>").
+        import json
+
         import yaml
-        services = yaml.safe_load((PKG / "services.yaml").read_text(encoding="utf-8"))
+
+        def id_tokens(example):
+            """Every digit-run in ``example`` that stands for a record ID."""
+            if isinstance(example, (list, tuple)):
+                found = []
+                for item in example:
+                    found.extend(id_tokens(item))
+                return found
+            if not isinstance(example, str):
+                return []
+            text = example.strip()
+            if text.startswith("["):
+                try:
+                    return id_tokens(json.loads(text))
+                except ValueError:
+                    pass
+            if re.fullmatch(r"\d{6,}", text):
+                return [text]
+            m = re.fullmatch(r"(\d{6,})-\d{4}-\d{2}-\d{2}", text)  # chore uid: <id>-<date>
+            if m:
+                return [m.group(1)]
+            return []
+
         offenders = []
-        for service, spec in services.items():
-            for field, fspec in (spec.get("fields") or {}).items():
-                if not str(field).endswith("_id") or not isinstance(fspec, dict):
-                    continue
-                example = fspec.get("example")
-                if isinstance(example, str) and example.isdigit() and example != "1234567":
-                    offenders.append(f"{service}.{field}={example}")
+        sources = {"services.yaml": (PKG / "services.yaml").read_text(encoding="utf-8")}
+        for name in ("strings.json", "translations/en.json"):
+            path = PKG / name
+            if path.exists():
+                sources[name] = path.read_text(encoding="utf-8")
+        for source, text in sources.items():
+            services = json.loads(text) if source.endswith(".json") else yaml.safe_load(text)
+            for service, spec in (services or {}).items():
+                for field, fspec in ((spec or {}).get("fields") or {}).items():
+                    if not isinstance(fspec, dict):
+                        continue
+                    id_field = str(field).endswith("_id") or str(field).endswith("_ids") or field in ("who", "assignees")
+                    for token in id_tokens(fspec.get("example")):
+                        if id_field and token != "1234567":
+                            offenders.append(f"{source}:{service}.{field}={token}")
+                        elif not id_field and token.isdigit() and len(token) >= 8:
+                            offenders.append(f"{source}:{service}.{field} looks like an ID ({token}) but is not an ID field")
+        # README: list-shaped examples in documentation must follow the same rule
+        readme = (PKG.parent.parent / "README.md").read_text(encoding="utf-8")
+        for lineno, line in enumerate(readme.splitlines(), 1):
+            for m in re.finditer(r"\[\s*([^\]]*?)\s*\]", line):
+                for token in id_tokens("[" + m.group(1) + "]"):
+                    if token != "1234567":
+                        offenders.append(f"README.md:{lineno} list example uses {token}")
         self.assertEqual(offenders, [], f"non-placeholder ID example(s): {offenders}")
 
 
