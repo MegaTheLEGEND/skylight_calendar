@@ -36,6 +36,20 @@ FORM = """<!DOCTYPE html><html><head>
 </form><a href="/auth/passwords/new">Forgot password?</a></body></html>"""
 
 
+MFA_CODE = "123456"
+
+MFA_FORM = """<!DOCTYPE html><html><head>
+<meta name="csrf-param" content="authenticity_token" />
+<meta name="csrf-token" content="{token}" /></head><body>
+<h1>Two-factor authentication</h1>{flash}
+<p>We sent a verification code to your email. Enter it to continue.</p>
+<form action="{action}" accept-charset="UTF-8" method="post">
+<input type="hidden" name="authenticity_token" value="{token}" autocomplete="off" />
+<label for="email_mfa_challenge_code">Verification code</label><input type="text" name="email_mfa_challenge[code]" id="email_mfa_challenge_code" autocomplete="one-time-code" />
+<button name="button" type="submit">Verify</button>
+</form></body></html>"""
+
+
 def challenge_for(verifier: str) -> str:
     digest = hashlib.sha256(verifier.encode("ascii")).digest()
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
@@ -56,6 +70,9 @@ class FakeSkylight:
         self.hop_redirect: tuple[int, str] | None = None  # (status, location) served by /hop
         self.posted: list[dict] = []
         self.mode = "normal"  # or: "no_form", "deny", "consent"
+        # F3: email verification after the password
+        self.mfa = False  # the password step is followed by a code step
+        self.mfa_action: str | None = None  # overrides the challenge form's action
 
     def _session(self, request: web.Request) -> tuple[str, dict]:
         sid = request.cookies.get("_skylight_session")
@@ -75,6 +92,9 @@ class FakeSkylight:
         q = request.query
         if q.get("client_id") != "skylight-mobile" or q.get("redirect_uri") != REDIRECT_URI:
             return web.Response(status=400, text="The redirect uri included is not valid.")
+        if sess.get("awaiting_mfa"):
+            sess["return_to"] = request.path_qs
+            raise self._with_cookie(web.HTTPFound("/auth/mfa_challenge/new"), sid)
         if not sess.get("user") or (q.get("prompt") == "login" and not sess.get("fresh")):
             sess["return_to"] = request.path_qs
             sess.pop("user", None)
@@ -94,6 +114,8 @@ class FakeSkylight:
     async def login_form(self, request: web.Request) -> web.StreamResponse:
         self.log.append(("GET", request.path_qs))
         sid, sess = self._session(request)
+        if sess.get("awaiting_mfa"):
+            raise self._with_cookie(web.HTTPFound("/auth/mfa_challenge/new"), sid)
         if self.mode == "no_form":
             return self._with_cookie(web.Response(content_type="text/html", text="<p>Down for maintenance</p>"), sid)
         html = FORM.format(token=sess["token"], flash="")
@@ -122,6 +144,11 @@ class FakeSkylight:
                 content_type="text/html",
                 text=FORM.format(token=sess["token"], flash="<p>Invalid email or password.</p>"),
             )
+        if self.mfa:
+            # the account has email verification on: the password is right,
+            # but Skylight wants the emailed code before it signs anyone in
+            sess["awaiting_mfa"] = True
+            raise self._with_cookie(web.HTTPFound("/auth/mfa_challenge/new"), sid)
         sess["user"] = EMAIL
         sess["fresh"] = True
         if self.login_redirect is not None:
@@ -131,6 +158,40 @@ class FakeSkylight:
             # exception's Location, and the tests need to send malformed ones
             return web.Response(status=status, headers={"Location": location})
         raise web.HTTPFound(sess.pop("return_to", "/"))
+
+    def _mfa_page(self, sess: dict, flash: str = "") -> str:
+        action = self.mfa_action if self.mfa_action is not None else "/auth/mfa_challenge"
+        return MFA_FORM.format(token=sess["token"], flash=flash, action=action)
+
+    async def mfa_form(self, request: web.Request) -> web.StreamResponse:
+        self.log.append(("GET", request.path_qs))
+        sid, sess = self._session(request)
+        return self._with_cookie(
+            web.Response(content_type="text/html", text=self._mfa_page(sess)), sid
+        )
+
+    async def mfa_verify(self, request: web.Request) -> web.StreamResponse:
+        self.log.append(("POST", request.path_qs))
+        sid, sess = self._session(request)
+        form = await request.post()
+        self.posted.append({**form, "_origin": request.headers.get("Origin")})
+        if form.get("authenticity_token") != sess["token"]:
+            return web.Response(status=422, text="The change you wanted was rejected.")
+        if not sess.get("awaiting_mfa"):
+            return web.Response(status=404, text="Not found")
+        if form.get("email_mfa_challenge[code]") != MFA_CODE:
+            return self._with_cookie(
+                web.Response(
+                    status=200,
+                    content_type="text/html",
+                    text=self._mfa_page(sess, flash="<p>Invalid verification code.</p>"),
+                ),
+                sid,
+            )
+        sess.pop("awaiting_mfa", None)
+        sess["user"] = EMAIL
+        sess["fresh"] = True
+        raise self._with_cookie(web.HTTPFound(sess.pop("return_to", "/")), sid)
 
     async def token(self, request: web.Request) -> web.Response:
         form = await request.post()
@@ -170,6 +231,8 @@ class FakeSkylight:
         app.router.add_get("/auth/session/new", self.login_form)
         app.router.add_post("/auth/session", self.login)
         app.router.add_post("/oauth/token", self.token)
+        app.router.add_get("/auth/mfa_challenge/new", self.mfa_form)
+        app.router.add_post("/auth/mfa_challenge", self.mfa_verify)
         app.router.add_get("/api/frames", self.frames)
         return app
 

@@ -22,7 +22,6 @@ from typing import Any
 
 import aiohttp
 import voluptuous as vol
-
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
@@ -59,9 +58,14 @@ from .const import (
     OAUTH_SCOPE,
     SCAN_INTERVAL_OPTIONS,
 )
+
+CONF_MFA_CODE = "mfa_code"
+
 from .password_login import (
     SkylightInvalidCredentials,
+    SkylightInvalidMfaCode,
     SkylightLoginError,
+    SkylightMfaRequired,
     async_fetch_authorization_code,
 )
 
@@ -140,6 +144,8 @@ class SkylightConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._frames: list[dict] = []
         self._reauth_entry: ConfigEntry | None = None
         self._email: str = ""
+        # The session holding a pending email-verification challenge, if any.
+        self._mfa_session: aiohttp.ClientSession | None = None
 
     # ── Primary user step: email + password ──────────────────────────────
 
@@ -178,6 +184,14 @@ class SkylightConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     authorize_url=auth_url,
                     redirect_uri=OAUTH_REDIRECT_URI,
                 )
+            except SkylightMfaRequired:
+                # Skylight wants the emailed verification code. Keep this
+                # session: its cookie carries the pending challenge, so the
+                # code step never needs the password again.
+                self._email = email
+                self._mfa_session = session
+                session = None
+                return await self.async_step_mfa()
             except SkylightInvalidCredentials:
                 errors["base"] = "invalid_auth"
             except SkylightLoginError as err:
@@ -201,7 +215,8 @@ class SkylightConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     # the user can fix by retyping, so offer the browser route.
                     return await self.async_step_browser()
             finally:
-                session.detach()
+                if session is not None:
+                    session.detach()
 
         return self.async_show_form(
             step_id="user",
@@ -219,6 +234,68 @@ class SkylightConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             ),
             errors=errors,
         )
+
+    # ── Email verification: the code Skylight sent ───────────────────────
+
+    async def async_step_mfa(
+        self, user_input: dict[str, Any] | None = None, *, errors: dict[str, str] | None = None
+    ) -> FlowResult:
+        """Ask for the verification code and finish the sign-in it was holding."""
+        errors = dict(errors or {})
+        session = self._mfa_session
+        if session is None:
+            return await self.async_step_user()
+        if user_input is not None:
+            try:
+                code = await async_fetch_authorization_code(
+                    session,
+                    email=self._email,
+                    # Never the password: the pending challenge lives in the
+                    # session cookie, and a vanished challenge falls back to
+                    # the browser route instead of re-posting credentials.
+                    password="",
+                    authorize_url=self._ensure_pkce(),
+                    redirect_uri=OAUTH_REDIRECT_URI,
+                    mfa_code=user_input[CONF_MFA_CODE].strip(),
+                )
+            except SkylightInvalidMfaCode:
+                errors["base"] = "invalid_mfa_code"
+            except SkylightLoginError as err:
+                # The challenge expired, or Skylight's page changed: the
+                # browser route handles verification natively.
+                _LOGGER.warning(
+                    "Skylight's verification step didn't complete (%s); "
+                    "falling back to signing in with a browser", err
+                )
+                return await self._end_mfa_with_browser()
+            except (aiohttp.ClientError, TimeoutError):
+                _LOGGER.warning("Couldn't reach Skylight's verification page", exc_info=True)
+                errors["base"] = "cannot_connect"
+            else:
+                session.detach()
+                self._mfa_session = None
+                result = await self._async_finish_with_code(code, errors)
+                if result is not None:
+                    return result
+                if errors.get("base") == "code_rejected":
+                    return await self.async_step_browser()
+        return self.async_show_form(
+            step_id="mfa",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_MFA_CODE): TextSelector(
+                        TextSelectorConfig(autocomplete="one-time-code")
+                    ),
+                }
+            ),
+            errors=errors,
+        )
+
+    async def _end_mfa_with_browser(self) -> FlowResult:
+        if self._mfa_session is not None:
+            self._mfa_session.detach()
+            self._mfa_session = None
+        return await self.async_step_browser()
 
     # ── Fallback: sign in in a browser and paste the code ────────────────
 
