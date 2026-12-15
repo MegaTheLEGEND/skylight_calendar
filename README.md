@@ -436,7 +436,7 @@ data:
   summary: Take out the bins
   start: "2026-09-05"
   start_time: "17:30:00"
-  assignees: ["Alex", "Sam"]   # or category_ids: ["23469502"]
+  assignees: ["Alex", "Sam"]   # or category_ids: ["1234567"]
   description: Green bin this week
 ```
 
