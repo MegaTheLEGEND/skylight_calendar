@@ -600,6 +600,16 @@ data:
 response_variable: found
 ```
 
+### Repeating events
+
+Skylight stores a repeating event as one series and reports it as a single row — its first occurrence inside the polled range plus the rule — so a weekly event used to show up once in a 74-day window. The integration now generates the occurrences from the rule for the days you're looking at (daily, weekly, monthly and yearly rules, with intervals, weekdays and an end date; up to a year of occurrences per event per view).
+
+Editing follows how Skylight stores the series:
+
+- **All events** changes or deletes the whole series, exactly as Skylight does.
+- **This event only** and **this and following** are refused with a message, rather than silently changing every occurrence — Skylight has no per-occurrence exceptions. Delete and recreate the event if you need a one-off change.
+- An edit that HA doesn't mark as recurring (the series row itself, or an automation calling `calendar.update_event`) changes the whole series, as it always has.
+
 ### Reading the meal plan for a date range
 
 The `All meals` sensor covers the week ahead; `skylight.get_meals` answers any range with the same rows (`slot`, `dates`, `recipe_title`, `note`), plus `by_slot` and `by_date` counts. `slot` filters by the frame's own label, case-insensitively.
