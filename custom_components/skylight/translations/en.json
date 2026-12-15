@@ -351,7 +351,7 @@
     },
     "create_list": {
       "name": "Create list",
-      "description": "Create a new shopping or to-do list on the frame.",
+      "description": "Create a new shopping or to-do list on the frame. Skylight requires a colour for every list: it defaults to Cyan and must be one of Skylight's palette names or hex values.",
       "fields": {
         "label": {
           "name": "Name",
@@ -363,7 +363,7 @@
         },
         "color": {
           "name": "Colour",
-          "description": "Colour name used on the frame."
+          "description": "A Skylight palette name (for example Sprout, Blue, Coral) or its hex value, matched without regard to case or surrounding spaces. Defaults to Cyan."
         },
         "frame_id": {
           "name": "Frame ID",

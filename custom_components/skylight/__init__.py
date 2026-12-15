@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from datetime import date, datetime, timedelta
 import logging
 import mimetypes
+import re
 from pathlib import Path
 from typing import Any
 
@@ -1079,9 +1080,59 @@ async def _create_task(api: SkylightAPI, frame_id: str, data: Mapping[str, Any])
     )
 
 
+_DEFAULT_LIST_COLOR = "Cyan"
+_HEX_RE = re.compile(r"#[0-9A-Fa-f]{6}")  # a palette hex as Skylight writes it
+
+
+async def _list_color(api: SkylightAPI, color: str | None) -> str:
+    """Resolve a list colour to a palette hex from ``GET /api/colors``.
+
+    The server refuses a list without a colour (422 "Color can't be blank"),
+    and the palette is what the Skylight app offers for lists, so a colour is
+    a palette name or hex, case-insensitive; anything else is refused before
+    the list is created. No colour means Cyan, or the first palette entry if
+    Skylight ever drops Cyan.
+
+    A failed palette fetch is deliberately NOT translated here: like every
+    other write helper, the error propagates to ``_make_write_handler``, whose
+    ``raise_write_error`` turns an auth failure into the re-authenticate hint.
+    """
+    palette = await api.get_colors()
+    entries = palette.get("data") if isinstance(palette, dict) else palette
+    by_key: dict[str, str] = {}
+    titles: dict[str, str] = {}  # lower-cased name → spelling to show the user
+    for entry in entries if isinstance(entries, list) else []:
+        attrs = entry.get("attributes") if isinstance(entry, dict) and isinstance(entry.get("attributes"), dict) else entry
+        if not isinstance(attrs, dict):
+            continue
+        name, hex_value = attrs.get("name"), attrs.get("hex")
+        if not isinstance(name, str) or not isinstance(hex_value, str):
+            continue
+        name, hex_value = name.strip(), hex_value.strip()
+        if not name or not _HEX_RE.fullmatch(hex_value):
+            continue
+        by_key[name.lower()] = hex_value
+        by_key[hex_value.lower()] = hex_value
+        titles[name.lower()] = name
+    if not by_key:
+        raise HomeAssistantError("Skylight returned an empty colour palette; cannot pick a list colour")
+    if color is None or not str(color).strip():
+        return by_key.get(_DEFAULT_LIST_COLOR.lower()) or next(iter(by_key.values()))
+    resolved = by_key.get(str(color).strip().lower())
+    if resolved is None:
+        raise HomeAssistantError(
+            f"Colour '{color}' is not in the Skylight palette. Use a palette name or hex value: "
+            + ", ".join(titles.values())
+        )
+    return resolved
+
+
 async def _create_list(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> None:
     await api.create_list(
-        frame_id, label=data["label"], kind=data["kind"], color=data.get("color")
+        frame_id,
+        label=data["label"],
+        kind=data["kind"],
+        color=await _list_color(api, data.get("color")),
     )
 
 
