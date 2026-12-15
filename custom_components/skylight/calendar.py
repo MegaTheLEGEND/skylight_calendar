@@ -455,12 +455,15 @@ def _unkeyed(ev: CalendarEvent) -> tuple:
 
 
 def _reject_recurrence_range(recurrence_range: str | None) -> None:
-    """Skylight addresses one event row at a time.
+    """Refuse the series-wide range HA's calendar UI can ask for.
 
-    It returns every occurrence of a repeating event as its own row (own id),
-    and HA addresses an edit or delete by that row's id — so an edit lands on
-    that occurrence. A series-wide range ("this and following", "all") has no
-    counterpart on the wire and is refused rather than guessed at.
+    Wire-proven 2026-12-15: Skylight returns every occurrence of a repeating
+    event as its own row with a composite id (``<master>-<epoch>``), and an
+    edit or delete addressed at ONE of those ids changes or removes the
+    WHOLE series. Rows carry no rule, so HA shows a plain single-event
+    dialog and never asks for a range here; if a range is ever sent ("this
+    and following", "all"), there is no truthful counterpart for it on the
+    wire, so it is refused rather than guessed at.
     """
     if recurrence_range:
         raise HomeAssistantError(
