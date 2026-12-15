@@ -270,6 +270,16 @@ class UploadMediaEventLoopTests(unittest.TestCase):
             + executor_try
             + tail,
             "job also called directly on the loop": head + full_job + "        _read_upload()\n" + executor_try + tail,
+            "size check on the loop after the job": head
+            + full_job.replace(
+                "            if path.stat().st_size > MAX_UPLOAD_BYTES:\n"
+                "                raise UploadTooLarge(path.stat().st_size)\n",
+                "",
+            )
+            + "        if path.stat().st_size > MAX_UPLOAD_BYTES:\n"
+            + "            raise UploadTooLarge(path.stat().st_size)\n"
+            + executor_try
+            + tail,
         }
         for label, mutant in mutants.items():
             with self.subTest(label):
