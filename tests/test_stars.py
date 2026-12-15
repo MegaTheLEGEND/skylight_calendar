@@ -30,6 +30,8 @@ class StarsTests(unittest.IsolatedAsyncioTestCase):
         return NS(
             get_categories=AsyncMock(return_value=self.people),
             adjust_reward_points=AsyncMock(),
+            # star removal checks Calendar Plus first (F9)
+            get_plus_access=AsyncMock(return_value={"data": {"subscriptions": [{"id": "fake-sub", "attributes": {"status": "active", "plus_type": "cal_plus"}}], "bundle_entitlement": {"available": False}}}),
         )
 
     async def test_add_stars_by_name(self):

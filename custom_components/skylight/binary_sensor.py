@@ -11,10 +11,12 @@ from homeassistant.components.binary_sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity import EntityCategory
+from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.entity import CoordinatorEntity, EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
+from .coordinator import SkylightFrameCoordinator
 from .entity import SkylightDeviceEntity
 
 _LOGGER = logging.getLogger(__name__)
@@ -42,6 +44,13 @@ async def async_setup_entry(
 ) -> None:
     data = hass.data[DOMAIN][entry.entry_id]
     async_add_entities(
+        [
+            SkylightCalendarPlusBinarySensor(
+                data["frame_coordinator"], data["frame_id"], data["frame_name"]
+            )
+        ]
+    )
+    async_add_entities(
         SkylightDeviceBinarySensor(
             data["frame_coordinator"],
             data["api"],
@@ -51,6 +60,52 @@ async def async_setup_entry(
         )
         for description in BINARY_SENSORS
     )
+
+
+class SkylightCalendarPlusBinarySensor(
+    CoordinatorEntity[SkylightFrameCoordinator], BinarySensorEntity
+):
+    """Whether the account has an active Skylight Calendar Plus subscription.
+
+    Observed, not controllable: a diagnostic binary sensor (docs/design.md,
+    rung 1). Skylight gates star removal on Plus; this entity lets an
+    automation check before trying. Unknown until the first poll that could
+    read it.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "Calendar Plus"
+    _attr_icon = "mdi:star-cog"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(
+        self,
+        coordinator: SkylightFrameCoordinator,
+        frame_id: str,
+        frame_name: str,
+    ) -> None:
+        super().__init__(coordinator)
+        self._attr_unique_id = f"skylight_{frame_id}_calendar_plus"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, frame_id)},
+            name=frame_name,
+            manufacturer="Skylight",
+            model="Calendar Frame",
+        )
+
+    @property
+    def is_on(self) -> bool | None:
+        plus = (self.coordinator.data or {}).get("plus_access")
+        return None if plus is None else bool(plus.get("active"))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, object]:
+        plus = (self.coordinator.data or {}).get("plus_access") or {}
+        return {
+            "subscriptions": plus.get("subscriptions") or [],
+            "bundle_entitlement": plus.get("bundle_entitlement"),
+            "assistant_trial_eligible": plus.get("assistant_trial_eligible"),
+        }
 
 
 class SkylightDeviceBinarySensor(SkylightDeviceEntity, BinarySensorEntity):

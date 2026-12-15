@@ -28,7 +28,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 
-from .api import SkylightAPI, SkylightAPIError, SkylightAuthError, _data_rows
+from .api import SkylightAPI, SkylightAPIError, SkylightAuthError, _data_rows, _plus_status
 from .buddy import SkylightBuddyCoordinator
 from .chore_ids import split_chore_uid
 from .const import (
@@ -1312,6 +1312,18 @@ async def _add_stars(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -
 
 
 async def _remove_stars(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> None:
+    # Star removal is a Calendar Plus feature on Skylight's side. Ask the
+    # account first so the refusal is ours and readable; if the check itself
+    # fails, let Skylight's own answer decide (best effort, never a block).
+    try:
+        plus = _plus_status(await api.get_plus_access())
+    except SkylightAPIError:
+        plus = None
+    if plus is not None and not plus["active"]:
+        raise HomeAssistantError(
+            "Removing stars needs an active Skylight Calendar Plus subscription; "
+            "this account doesn't have one."
+        )
     await api.adjust_reward_points(
         frame_id, await _star_recipients(api, frame_id, data), -data["stars"]
     )

@@ -203,6 +203,43 @@ def _data_rows(resp: Any, what: str) -> list[dict]:
     return [row for row in rows if isinstance(row, dict)]
 
 
+def _plus_status(resp: Any) -> dict[str, Any]:
+    """Normalise ``GET /api/plus_access`` (account-level) into a small status.
+
+    Wire shape: ``{"data": {"subscriptions": [{"id", "type", "attributes":
+    {"status", "plus_type", "renewal_cadence", "billing_provider",
+    "manageable"}}], "shares": [], "bundle_entitlement": {"available": bool},
+    "self_serve_trial_eligibility": {"assistant": bool}}}``. ``active`` means
+    at least one subscription has status ``active`` — nothing is inferred from
+    the other keys, they are reported as attributes only. A 200 whose shape is
+    not that document is an API error (never a traceback); odd members inside
+    it are dropped.
+    """
+    if not isinstance(resp, dict) or not isinstance(resp.get("data"), dict):
+        raise SkylightAPIError(
+            f"plus_access → 200 with an unexpected shape (data is {type(resp.get('data') if isinstance(resp, dict) else resp).__name__})"
+        )
+    data = resp["data"]
+    subs_raw = data.get("subscriptions", [])
+    subs = [
+        sub["attributes"]
+        for sub in (subs_raw if isinstance(subs_raw, list) else [])
+        if isinstance(sub, dict) and isinstance(sub.get("attributes"), dict)
+    ]
+    active = [s for s in subs if s.get("status") == "active"]
+    entitlement = data.get("bundle_entitlement")
+    trial = data.get("self_serve_trial_eligibility")
+    return {
+        "active": bool(active),
+        "subscriptions": [
+            {k: s.get(k) for k in ("status", "plus_type", "renewal_cadence", "billing_provider", "manageable")}
+            for s in subs
+        ],
+        "bundle_entitlement": entitlement.get("available") if isinstance(entitlement, dict) else None,
+        "assistant_trial_eligible": trial.get("assistant") if isinstance(trial, dict) else None,
+    }
+
+
 def _oauth_json(text: str, what: str) -> dict:
     """Parse a 200 from the OAuth endpoint; anything but a JSON object is an auth error.
 
@@ -695,6 +732,10 @@ class SkylightAPI:
         await self._request(
             "DELETE", f"/api/frames/{_id(frame_id)}/calendar_events/{_id(event_id)}"
         )
+
+    async def get_plus_access(self) -> dict:
+        """The account's Calendar Plus subscriptions (account-level, no frame id)."""
+        return await self._request("GET", "/api/plus_access", cacheable=True)
 
     async def get_source_calendars(self, frame_id: str) -> dict:
         return await self._request(

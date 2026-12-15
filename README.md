@@ -139,7 +139,7 @@ Saving reloads the integration. Frame settings and connected-calendar lists are 
 | `switch` | Sleeping, sleep mode, night light, show captions, show heart, blur effect, start sound, side by side | Changes the frame directly. **Sleeping** is the app's "Sleep now" and wake; the rest are settings. |
 | `number` | Brightness (0–255), slideshow speed (0–240 s), night light brightness, sleep sound volume | Changes the frame directly. |
 | `time` | Sleeps at, wakes at | The frame's sleep schedule. |
-| `binary_sensor` | Screen asleep (deprecated), activated | Read-only. *Screen asleep* is whether the display is off right now — the same state as the **Sleeping** switch, which can also act on it, so it stays only for existing automations and will be removed in a future release. The *sleep mode* switch is whether the schedule is on. |
+| `binary_sensor` | Calendar Plus, Screen asleep (deprecated), activated | Read-only. *Calendar Plus* (diagnostic) is whether the account has an active subscription — the thing star removal needs; *Screen asleep* is whether the display is off right now — the same state as the **Sleeping** switch, which can also act on it, so it stays only for existing automations and will be removed in a future release. The *sleep mode* switch is whether the schedule is on. |
 | `image` | Latest frame photo | |
 
 Entities are only created for settings your frame reports. What Skylight reports varies by hardware, and a missing setting means "not supported on this frame" rather than "off". `sleep_mode`, `nightlight_color`, `sleep_sound` and `slideshow_style` are read-only diagnostic sensors instead of drop-down controls: only one value of each has ever been seen, and a guessed list of options would give controls that fail.
@@ -391,7 +391,7 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 | `skylight.get_rewards` | List rewards with their IDs, star cost and family member, to find the `reward_id` and `category_id` for `redeem_reward`. Returns data. |
 | `skylight.redeem_reward` | Spend a family member's stars on a reward. |
 | `skylight.add_stars` | Give stars to family members (by name with `who`, or by `category_ids`) without a chore, like the app's Give stars. |
-| `skylight.remove_stars` | Take stars away from family members. Skylight only allows this with a Calendar Plus subscription. |
+| `skylight.remove_stars` | Take stars away from family members. Skylight only allows this with a Calendar Plus subscription; the integration checks first and refuses with a clear message instead of Skylight's rejection. |
 | `skylight.create_recipe` | Add a recipe to the meal planner. |
 | `skylight.plan_meal` | Put a recipe in a meal slot on a given day. |
 | `skylight.add_recipe_to_grocery_list` | Add a recipe's ingredients to the default grocery list. |
