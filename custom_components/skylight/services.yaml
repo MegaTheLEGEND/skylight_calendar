@@ -472,7 +472,8 @@ create_list:
       name: Colour
       description: >-
         A Skylight palette name (for example Sprout, Blue, Coral) or its hex
-        value, exactly as the Skylight app shows it. Defaults to Cyan.
+        value, matched without regard to case or surrounding spaces. Defaults
+        to Cyan.
       example: Sprout
       selector:
         text: {}

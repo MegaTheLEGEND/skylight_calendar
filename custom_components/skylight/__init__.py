@@ -1088,23 +1088,30 @@ async def _list_color(api: SkylightAPI, color: str | None) -> str:
     The server refuses a list without a colour (422 "Color can't be blank"),
     and the palette is what the Skylight app offers for lists, so a colour is
     a palette name or hex, case-insensitive; anything else is refused before
-    a request is made. No colour means Cyan, or the first palette entry if
+    the list is created. No colour means Cyan, or the first palette entry if
     Skylight ever drops Cyan.
+
+    A failed palette fetch is deliberately NOT translated here: like every
+    other write helper, the error propagates to ``_make_write_handler``, whose
+    ``raise_write_error`` turns an auth failure into the re-authenticate hint.
     """
-    try:
-        palette = await api.get_colors()
-    except (SkylightAPIError, SkylightAuthError, HomeAssistantError) as err:
-        raise HomeAssistantError(f"Could not read the Skylight colour palette: {err}") from err
-    entries = palette.get("data", []) if isinstance(palette, dict) else palette
+    palette = await api.get_colors()
+    entries = palette.get("data") if isinstance(palette, dict) else palette
     by_key: dict[str, str] = {}
-    names: list[str] = []
-    for entry in entries or []:
-        attrs = entry.get("attributes", entry) if isinstance(entry, dict) else None
-        if not attrs or not attrs.get("name") or not attrs.get("hex"):
+    titles: dict[str, str] = {}  # lower-cased name → spelling to show the user
+    for entry in entries if isinstance(entries, list) else []:
+        attrs = entry.get("attributes") if isinstance(entry, dict) and isinstance(entry.get("attributes"), dict) else entry
+        if not isinstance(attrs, dict):
             continue
-        by_key[str(attrs["name"]).lower()] = attrs["hex"]
-        by_key[str(attrs["hex"]).lower()] = attrs["hex"]
-        names.append(str(attrs["name"]))
+        name, hex_value = attrs.get("name"), attrs.get("hex")
+        if not isinstance(name, str) or not isinstance(hex_value, str):
+            continue
+        name, hex_value = name.strip(), hex_value.strip()
+        if not name or not hex_value.startswith("#"):
+            continue
+        by_key[name.lower()] = hex_value
+        by_key[hex_value.lower()] = hex_value
+        titles[name.lower()] = name
     if not by_key:
         raise HomeAssistantError("Skylight returned an empty colour palette; cannot pick a list colour")
     if color is None or not str(color).strip():
@@ -1113,7 +1120,7 @@ async def _list_color(api: SkylightAPI, color: str | None) -> str:
     if resolved is None:
         raise HomeAssistantError(
             f"Color '{color}' is not in the Skylight palette. Use a palette name or hex value: "
-            + ", ".join(names)
+            + ", ".join(titles.values())
         )
     return resolved
 

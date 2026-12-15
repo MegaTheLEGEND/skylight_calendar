@@ -363,7 +363,7 @@
         },
         "color": {
           "name": "Colour",
-          "description": "A Skylight palette name (for example Sprout, Blue, Coral) or its hex value, exactly as the Skylight app shows it. Defaults to Cyan."
+          "description": "A Skylight palette name (for example Sprout, Blue, Coral) or its hex value, matched without regard to case or surrounding spaces. Defaults to Cyan."
         },
         "frame_id": {
           "name": "Frame ID",

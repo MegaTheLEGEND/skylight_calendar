@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import ast
 import unittest
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from types import SimpleNamespace as NS
+from typing import Any
 
 try:
     from aiohttp import ClientSession, web
@@ -31,19 +33,19 @@ from test_api_http import fake_skylight, load_api_module
 INIT = Path(__file__).resolve().parents[1] / "custom_components/skylight/__init__.py"
 
 
-class HomeAssistantError(Exception):
-    """Stub for the real one; tests check the type name, not HA's hierarchy."""
+# The stub exception classes are shared with test_write_error_translation so
+# that the real _make_write_handler (loaded by that module) recognises the
+# errors raised here. SkylightAuthError is a SIBLING of SkylightAPIError,
+# exactly as api.py defines it — a test cannot pass by accident when a
+# handler narrows its except clause to one of the two.
+from test_write_error_translation import (
+    HomeAssistantError,
+    SkylightAPIError,
+    SkylightAuthError,
+)
 
 
-class SkylightAPIError(Exception):
-    """Stub for the client's own error type (see api.py)."""
-
-
-class SkylightAuthError(SkylightAPIError):
-    """Stub for the client's auth error type (see api.py)."""
-
-
-class SkylightAPI:  # noqa: D101 - annotation target only
+class SkylightAPI:
     pass
 
 
@@ -53,9 +55,7 @@ def load_handlers() -> dict:
     tree = ast.parse(INIT.read_text(encoding="utf-8"))
     picked = []
     for node in tree.body:
-        if isinstance(node, ast.AsyncFunctionDef) and node.name in wanted:
-            picked.append(node)
-        elif isinstance(node, ast.Assign) and any(
+        if isinstance(node, ast.AsyncFunctionDef) and node.name in wanted or isinstance(node, ast.Assign) and any(
             isinstance(t, ast.Name) and t.id == "_DEFAULT_LIST_COLOR" for t in node.targets
         ):
             picked.append(node)
@@ -69,7 +69,7 @@ def load_handlers() -> dict:
         "SkylightAuthError": SkylightAuthError,
         "SkylightAPI": SkylightAPI,
     }
-    exec(compile(ast.Module(body=picked, type_ignores=[]), str(INIT), "exec"), ns)  # noqa: S102
+    exec(compile(ast.Module(body=picked, type_ignores=[]), str(INIT), "exec"), ns)
     return ns
 
 
@@ -85,14 +85,14 @@ PALETTE = {
 
 
 class FakeApi:
-    def __init__(self, palette=PALETTE, *, palette_down=False):
+    def __init__(self, palette=PALETTE, *, palette_down=None):
         self.palette = palette
-        self.palette_down = palette_down
+        self.palette_down = palette_down  # an exception to raise from get_colors
         self.created: tuple | None = None
 
     async def get_colors(self):
-        if self.palette_down:
-            raise SkylightAPIError("GET /api/colors → 500: palette unreachable")
+        if self.palette_down is not None:
+            raise self.palette_down
         return self.palette
 
     async def create_list(self, frame_id, label, kind, color):
@@ -143,15 +143,88 @@ class CreateListColorTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(name, str(ctx.exception))
         self.assertNotIn("#", str(ctx.exception).split("mauve")[1])
 
-    async def test_a_palette_outage_is_an_error_not_a_blank_colour(self):
-        api = FakeApi(palette_down=True)
-        with self.assertRaises(HomeAssistantError):
+    async def test_a_palette_auth_failure_propagates_to_the_shared_translator(self):
+        # _list_color must NOT translate: the auth error has to reach
+        # _make_write_handler, whose raise_write_error adds the re-auth hint.
+        api = FakeApi(palette_down=SkylightAuthError("Refresh exchange failed (401): expired"))
+        with self.assertRaises(SkylightAuthError):
             await self.ns["_create_list"](api, "f1", {"label": "x", "kind": "to_do"})
         self.assertIsNone(api.created)
 
-    async def test_the_schema_still_requires_a_kind_and_label(self):
+    async def test_through_the_real_write_handler_an_auth_failure_keeps_the_reauth_hint(self):
+        from test_write_error_translation import REAUTH_HINT, load_make_write_handler
+
+        make, holder = load_make_write_handler()
+        api = FakeApi(palette_down=SkylightAuthError("Refresh exchange failed (401): expired"))
+        holder["entry"] = {"api": api, "frame_id": "f1", "lists_coordinator": None}
+        call = NS(data={"label": "x", "kind": "to_do", "frame_id": None}, service="create_list", context=None)
+        handler = make(None, "lists_coordinator", self.ns["_create_list"])
+        with self.assertRaises(HomeAssistantError) as ctx:
+            await handler(call)
+        self.assertIn(REAUTH_HINT, str(ctx.exception))
+        self.assertNotIn("palette", str(ctx.exception))
+        self.assertIsNone(api.created)
+
+    async def test_through_the_real_write_handler_an_api_failure_keeps_the_wording(self):
+        from test_write_error_translation import load_make_write_handler
+
+        make, holder = load_make_write_handler()
+        api = FakeApi(palette_down=SkylightAPIError("GET /api/colors → 500: boom"))
+        holder["entry"] = {"api": api, "frame_id": "f1", "lists_coordinator": None}
+        call = NS(data={"label": "x", "kind": "to_do", "frame_id": None}, service="create_list", context=None)
+        with self.assertRaises(HomeAssistantError) as ctx:
+            await make(None, "lists_coordinator", self.ns["_create_list"])(call)
+        self.assertIn("Skylight rejected skylight.create_list:", str(ctx.exception))
+        self.assertIn("boom", str(ctx.exception))
+
+    async def test_an_empty_palette_is_an_error_not_a_blank_colour(self):
+        for palette in ({"data": []}, {"data": None}, {}, None, 7, {"data": "nope"},
+                        {"data": [{"name": 1, "hex": 2}, "junk", {"name": " ", "hex": "#A8D4D3"},
+                                  {"name": "Odd", "hex": "A8D4D3"}, {"name": "Fine", "hex": None}]}):
+            with self.subTest(palette=palette):
+                api = FakeApi(palette)
+                with self.assertRaises(HomeAssistantError) as ctx:
+                    await self.ns["_create_list"](api, "f1", {"label": "x", "kind": "to_do"})
+                self.assertIn("empty colour palette", str(ctx.exception))
+                self.assertIsNone(api.created)
+
+    async def test_malformed_entries_are_skipped_and_good_ones_still_work(self):
+        palette = {"data": ["junk", {"name": 1, "hex": 2}, {"name": "Odd", "hex": "A8D4D3"},
+                            {"name": "Sprout", "hex": " #B6E085 "}, None]}
+        api = FakeApi(palette)
+        await self.ns["_create_list"](api, "f1", {"label": "x", "kind": "to_do", "color": "sprout"})
+        self.assertEqual(api.created[3], "#B6E085")  # hex stripped on the way in
+
+    async def test_entries_shaped_as_jsonapi_resources_resolve_too(self):
+        palette = {"data": [{"id": "1", "type": "color", "attributes": {"name": "Cyan", "hex": "#A8D4D3"}},
+                            {"name": "Blue", "hex": "#2178AF"}]}
+        api = FakeApi(palette)
+        await self.ns["_create_list"](api, "f1", {"label": "x", "kind": "to_do"})
+        self.assertEqual(api.created[3], "#A8D4D3")
+        api = FakeApi(palette)
+        await self.ns["_create_list"](api, "f1", {"label": "x", "kind": "to_do", "color": "blue"})
+        self.assertEqual(api.created[3], "#2178AF")
+
+    async def test_a_blank_colour_means_the_default(self):
+        for color in (None, "", "   "):
+            with self.subTest(color=color):
+                api = FakeApi()
+                await self.ns["_create_list"](api, "f1", {"label": "x", "kind": "to_do", "color": color})
+                self.assertEqual(api.created[3], "#A8D4D3")
+
+    async def test_the_refusal_keeps_the_palette_spelling_and_lists_each_name_once(self):
+        palette = {"data": [{"name": "Deep Sky", "hex": "#2D8086"}, {"name": "Deep Sky", "hex": "#2D8086"},
+                            {"name": "Sprout", "hex": "#B6E085"}]}
+        api = FakeApi(palette)
+        with self.assertRaises(HomeAssistantError) as ctx:
+            await self.ns["_create_list"](api, "f1", {"label": "x", "kind": "to_do", "color": "mauve"})
+        self.assertEqual(str(ctx.exception).count("Deep Sky"), 1)
+        self.assertIn("Deep Sky, Sprout", str(ctx.exception))
+
+    async def test_the_schema_requires_label_and_defaults_kind(self):
         # The server 422s without kind and 500s on a bad one; the voluptuous
-        # schema keeps both from ever reaching the wire.
+        # schema supplies the default and keeps a bad one off the wire. The
+        # handler reads data["kind"], so the default is what makes that safe.
         tree = ast.parse(INIT.read_text(encoding="utf-8"))
         schema = next(
             n for n in tree.body
@@ -159,6 +232,7 @@ class CreateListColorTests(unittest.IsolatedAsyncioTestCase):
         )
         text = ast.get_source_segment(INIT.read_text(encoding="utf-8"), schema)
         self.assertIn('vol.Required("label")', text)
+        self.assertIn('vol.Optional("kind", default="to_do")', text)
         self.assertIn('vol.In(["to_do", "shopping"])', text)
 
 
@@ -207,6 +281,9 @@ class ListWireTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Label can't be blank", str(ctx.exception))
 
     async def test_the_envelope_on_update_is_a_silent_no_op(self):
+        # Characterizes the FAKE SERVER's fidelity to the live one (it calls
+        # _request with a hand-built envelope); update_list's own flat body is
+        # covered by test_update_list_sends_a_flat_body_so_a_rename_lands.
         res = await self.api._request(
             "PUT", "/api/frames/f1/lists/7001", json_body={"data": {"type": "list", "attributes": {"label": "ignored"}}}
         )
