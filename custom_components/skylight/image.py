@@ -78,7 +78,16 @@ class SkylightLatestPhoto(
             photos.append(item)
         if not photos:
             return None
-        return max(photos, key=lambda i: str((i.get("attributes", i) or {}).get("created_at") or ""))
+
+        def _when(item: dict) -> float:
+            # Parse rather than compare strings: '…T15:00:00Z' would otherwise
+            # sort after '…T15:00:00.500Z'. Unparseable or missing means oldest,
+            # so the feed's order remains the tiebreak (max keeps the first).
+            raw = (item.get("attributes", item) or {}).get("created_at")
+            parsed = dt_util.parse_datetime(raw) if isinstance(raw, str) else None
+            return parsed.timestamp() if parsed else float("-inf")
+
+        return max(photos, key=_when)
 
     def _sync_url(self) -> None:
         item = self._latest()
@@ -105,6 +114,11 @@ class SkylightLatestPhoto(
             # HA's ImageEntity keeps the downloaded bytes in `_cached_image`
             # and returns them on every later request without looking at the
             # URL again — clear it so a new photo actually renders.
+            self._cached_image = None
+        elif not url and self._current_url:
+            # A newest photo without any URL must not keep serving the previous
+            # one's bytes.
+            self._current_url = None
             self._cached_image = None
         self._attr_image_url = url
 

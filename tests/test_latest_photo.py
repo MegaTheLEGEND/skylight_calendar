@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 import unittest
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -27,7 +28,7 @@ def load_image_methods() -> dict:
     wanted = {"_latest", "_sync_url"}
     fns = [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
     assert {f.name for f in fns} == wanted, sorted(f.name for f in fns)
-    scope = {"dt_util": NS(utcnow=lambda: "NOW")}
+    scope = {"dt_util": NS(utcnow=lambda: "NOW", parse_datetime=datetime.fromisoformat)}
     exec(compile(ast.Module(body=fns, type_ignores=[]), str(IMAGE), "exec"), scope)  # noqa: S102
     return scope
 
@@ -74,6 +75,30 @@ class LatestPhotoPicksTests(unittest.TestCase):
         self.assertEqual(self.latest(self.entity([undated, PHOTO_2])), PHOTO_2)
         # …but still wins when it is the only photo.
         self.assertEqual(self.latest(self.entity([undated])), undated)
+
+    def test_timestamps_are_parsed_not_compared_as_strings(self):
+        # Reviewer's counterexample: as strings '…00Z' sorts after '…00.500Z'.
+        earlier = item("1", "photo", "2026-12-15T15:00:00Z")
+        later = item("2", "photo", "2026-12-15T15:00:00.500Z")
+        self.assertEqual(self.latest(self.entity([earlier, later])), later)
+        # An offset form equals its UTC twin; the later instant still wins.
+        offset = item("3", "photo", "2026-12-15T09:00:00-06:00")  # == 15:00:00Z
+        self.assertEqual(self.latest(self.entity([offset, later])), later)
+        self.assertEqual(self.latest(self.entity([later, offset])), later)
+
+    def test_a_non_string_created_at_counts_as_undated(self):
+        weird = {"id": "9", "attributes": {"asset_type": "photo", "created_at": 1765810800}}
+        self.assertEqual(self.latest(self.entity([weird, PHOTO_2])), PHOTO_2)
+
+    def test_a_newest_photo_without_a_url_clears_the_previous_bytes(self):
+        sync = self.scope["_sync_url"]
+        urlless = {"id": "7", "attributes": {"asset_type": "photo", "created_at": "2026-12-15T18:00:00.000Z"}}
+        entity = NS(coordinator=NS(data=[urlless, PHOTO_1]), _current_url="https://cdn.example/9000002.jpg", _cached_image=b"old")
+        entity._latest = lambda: self.latest(entity)
+        sync(entity)
+        self.assertIsNone(entity._attr_image_url)
+        self.assertIsNone(entity._current_url)
+        self.assertIsNone(entity._cached_image)
 
     def test_the_entity_keeps_the_last_photo_when_a_video_is_newest(self):
         sync = self.scope["_sync_url"]
