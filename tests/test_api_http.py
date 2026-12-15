@@ -14,6 +14,7 @@ import importlib.util
 import sys
 import types
 import unittest
+import unittest.mock
 from pathlib import Path
 
 try:
@@ -161,6 +162,9 @@ def fake_skylight(log):
         # a WAF interstitial. Statuses lie; bodies tell. Sends an ETag like a
         # CDN would, so a client that cached before parsing would be caught.
         log.append((request.method, request.path, request.headers.get("If-None-Match"), request.headers.get("Authorization")))
+        if request.query.get("charset") == "cp1252":
+            # a Windows-1252 smart quote in a page declared utf-8: resp.text() would raise
+            return web.Response(body=b"<html>maintenance \x92 page</html>", content_type="text/html", charset="utf-8", headers={"ETag": "\"portal-v1\""})
         return web.Response(text="<html>maintenance</html>", content_type="text/html", headers={"ETag": "\"portal-v1\""})
 
     async def not_modified(request):
@@ -171,6 +175,9 @@ def fake_skylight(log):
     async def credentials(request):
         log.append((request.method, request.path, None, request.headers.get("Authorization")))
         shape = request.query.get("shape", "ok")
+        if shape == "junk":
+            # a notice printed before the credentials document: holds live keys
+            return web.Response(text='Notice: x{"data": {"credentials": {"access_key_id": "SECRET-KEY"}}}', content_type="text/html")
         if shape == "missing":
             return web.json_response({"data": {"bucket": "b"}})
         if shape == "flat":
@@ -186,6 +193,10 @@ def fake_skylight(log):
             return web.json_response([])
         if shape == "null_refresh":
             return web.json_response({"access_token": "new-access", "refresh_token": None})
+        if shape == "cp1252":
+            return web.Response(body=b"<html>sign \x92 in</html>", content_type="text/html", charset="utf-8")
+        if shape == "odd_tokens":
+            return web.json_response({"access_token": {"a": 1}, "refresh_token": 7})
         if shape in ("junk", "leading", "bom"):
             # A body that holds live tokens yet does not parse: trailing junk,
             # a notice printed BEFORE the json, or a UTF-8 BOM. None of these
@@ -421,23 +432,47 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
         for shape in ("missing", "flat", "list"):
             with self.subTest(shape=shape):
                 # the fake reads the shape from the query; route the request through it
-                orig = self.api.get_cloud_upload_credentials
                 async def shaped(_shape=shape):
                     return await self.api._request("GET", "/api/messages/cloud_upload_credentials", params={"shape": _shape})
-                self.api.get_cloud_upload_credentials = shaped  # type: ignore[method-assign]
-                with self.assertRaises(self.mod.SkylightAPIError) as ctx:
+                with unittest.mock.patch.object(self.api, "get_cloud_upload_credentials", shaped), self.assertRaises(self.mod.SkylightAPIError) as ctx:
                     await self.api.upload_media(["f1"], b"bytes", "jpg", "image/jpeg")
                 self.assertIn("cloud_upload_credentials", str(ctx.exception))
                 self.assertIn("malformed", str(ctx.exception))
-                self.api.get_cloud_upload_credentials = orig  # type: ignore[method-assign]
 
     async def test_a_non_json_oauth_refresh_is_an_auth_error(self):
         with self.assertRaises(self.mod.SkylightAuthError) as ctx:
             await self.api._refresh_access_token()
         self.assertIn("non-JSON", str(ctx.exception))
 
+    async def test_bytes_outside_the_declared_charset_are_still_only_an_api_error(self):
+        # A portal page with one Windows-1252 byte declared as utf-8: resp.text()
+        # itself used to raise UnicodeDecodeError before any handling ran.
+        with self.assertRaises(self.mod.SkylightAPIError) as ctx:
+            await self.api._request("GET", "/api/html", params={"charset": "cp1252"})
+        self.assertIn("an HTML page", str(ctx.exception))
+        self.mod.OAUTH_URL = self._fake_oauth + "?shape=cp1252"
+        with self.assertRaises(self.mod.SkylightAuthError) as ctx2:
+            await self.api._refresh_access_token()
+        self.assertIn("non-JSON", str(ctx2.exception))
+        with self.assertRaises(self.mod.SkylightAuthError) as ctx3:
+            await self.mod.exchange_authorization_code(self.session, "code", "fp")
+        self.assertIn("Code exchange", str(ctx3.exception))
+
+    async def test_non_string_tokens_are_an_auth_error_not_a_stored_header(self):
+        self.mod.OAUTH_URL = self._fake_oauth + "?shape=odd_tokens"
+        with self.assertRaises(self.mod.SkylightAuthError) as ctx:
+            await self.api._refresh_access_token()
+        self.assertIn("no access_token", str(ctx.exception))
+        self.assertEqual(self.api._access_token, "access")  # unchanged
+        with self.assertRaises(self.mod.SkylightAuthError) as ctx2:
+            await self.mod.exchange_authorization_code(self.session, "code", "fp")
+        self.assertIn("missing tokens", str(ctx2.exception))
+        with self.assertRaises(self.mod.SkylightAuthError) as ctx3:
+            await self.mod.exchange_refresh_token(self.session, "refresh", "fp")
+        self.assertIn("no access_token", str(ctx3.exception))
+
     async def test_a_json_list_from_oauth_is_an_auth_error(self):
-        self.mod.OAUTH_URL = self.mod.OAUTH_URL + "?shape=list"
+        self.mod.OAUTH_URL = self._fake_oauth + "?shape=list"
         with self.assertRaises(self.mod.SkylightAuthError) as ctx:
             await self.api._refresh_access_token()
         self.assertIn("OAuth refresh", str(ctx.exception))
@@ -465,12 +500,15 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
         self.mod.OAUTH_URL = self._old_oauth
 
     async def test_a_credentials_body_with_leading_junk_is_not_echoed_either(self):
-        async def junky():
-            return "Notice: x" + '{"data": {"credentials": {"access_key_id": "SECRET-KEY"}}}'
-        self.api.get_cloud_upload_credentials = junky  # type: ignore[method-assign]
-        with self.assertRaises(Exception) as ctx:
+        # Served by the fake as text/html through the real request path.
+        async def shaped():
+            return await self.api._request("GET", "/api/messages/cloud_upload_credentials", params={"shape": "junk"})
+        with unittest.mock.patch.object(self.api, "get_cloud_upload_credentials", shaped), self.assertRaises(self.mod.SkylightAPIError) as ctx:
             await self.api.upload_media(["f1"], b"bytes", "jpg", "image/jpeg")
+        self.assertIn("cloud_upload_credentials", str(ctx.exception))
+        self.assertIn("non-JSON", str(ctx.exception))
         self.assertNotIn("SECRET", str(ctx.exception))
+        self.assertNotIn("access_key_id", str(ctx.exception))
 
     async def test_the_code_exchange_surfaces_an_html_page_as_an_auth_error(self):
         # The config flow lands here after a re-auth prompt; it must not traceback.
@@ -499,8 +537,7 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_credentials_field_of_the_wrong_type_is_an_api_error(self):
         async def shaped():
             return {"data": {"credentials": {"access_key_id": "a", "secret_access_key": "s", "session_token": "t"}, "bucket": "b", "region": "r", "key_prefix": None}}
-        self.api.get_cloud_upload_credentials = shaped  # type: ignore[method-assign]
-        with self.assertRaises(self.mod.SkylightAPIError) as ctx:
+        with unittest.mock.patch.object(self.api, "get_cloud_upload_credentials", shaped), self.assertRaises(self.mod.SkylightAPIError) as ctx:
             await self.api.upload_media(["f1"], b"bytes", "jpg", "image/jpeg")
         self.assertIn("malformed", str(ctx.exception))
 
@@ -546,8 +583,7 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_bracketed_bucket_is_an_api_error_not_a_signer_traceback(self):
         async def shaped():
             return {"data": {"credentials": {"access_key_id": "a", "secret_access_key": "s", "session_token": "t"}, "bucket": "a[b", "region": "r", "key_prefix": "p"}}
-        self.api.get_cloud_upload_credentials = shaped  # type: ignore[method-assign]
-        with self.assertRaises(self.mod.SkylightAPIError) as ctx:
+        with unittest.mock.patch.object(self.api, "get_cloud_upload_credentials", shaped), self.assertRaises(self.mod.SkylightAPIError) as ctx:
             await self.api.upload_media(["f1"], b"bytes", "jpg", "image/jpeg")
         self.assertIn("malformed", str(ctx.exception))
 

@@ -418,7 +418,10 @@ class SkylightAPI:
             if resp.status == 401:
                 raise SkylightAuthError("Skylight auth failed after refresh")
             if resp.status >= 400:
-                text = await resp.text()
+                # errors="replace": a maintenance/portal page can carry bytes
+                # outside its declared charset, and resp.text() would raise a
+                # UnicodeDecodeError before any of the handling below runs.
+                text = await resp.text(errors="replace")
                 # Echo the payload back on validation failures. Skylight's 4xx
                 # bodies name the offending field but never what we sent, and
                 # that's the only thing separating a wrong key name from a wrong
@@ -437,7 +440,7 @@ class SkylightAPI:
                 raise SkylightAPIError(
                     f"{method} {path} → {resp.status}: {text[:200]}{detail}"
                 )
-            text = await resp.text()
+            text = await resp.text(errors="replace")
             if not text:
                 # An empty 200 (e.g. a DELETE) is {}. It is not cached even with
                 # an ETag: nothing to replay, and one refetch costs nothing.
@@ -487,7 +490,7 @@ class SkylightAPI:
                     headers=headers,
                     timeout=aiohttp.ClientTimeout(total=15),
                 ) as resp:
-                    body = await resp.text()
+                    body = await resp.text(errors="replace")
                     if resp.status != 200:
                         raise SkylightAuthError(
                             f"OAuth refresh failed ({resp.status}): {body[:200]}"
@@ -505,7 +508,7 @@ class SkylightAPI:
             if not isinstance(new_refresh, str) or not new_refresh:
                 # present-but-null must not store None as the refresh token
                 new_refresh = self._refresh_token
-            if not new_access:
+            if not isinstance(new_access, str) or not new_access:
                 raise SkylightAuthError(
                     "OAuth refresh: no access_token in response "
                     f"(keys: {sorted(data) if isinstance(data, dict) else type(data).__name__})"
@@ -1289,7 +1292,7 @@ class SkylightAPI:
                 s3_url, data=file_data, headers=put_headers, timeout=_UPLOAD_TIMEOUT
             ) as resp:
                 if resp.status not in (200, 204):
-                    text = await resp.text()
+                    text = await resp.text(errors="replace")
                     raise SkylightAPIError(
                         f"S3 upload failed {resp.status}: {text[:200]}"
                     )
@@ -1356,19 +1359,17 @@ async def exchange_refresh_token(
         headers=headers,
         timeout=aiohttp.ClientTimeout(total=15),
     ) as resp:
-        text = await resp.text()
+        text = await resp.text(errors="replace")
         if resp.status != 200:
             raise SkylightAuthError(f"Refresh exchange failed ({resp.status}): {text[:200]}")
         data = _oauth_json(text, "Refresh exchange")
-    if not data.get("access_token"):
-        raise SkylightAuthError(
-            "Refresh exchange: no access_token "
-            f"(keys: {sorted(data) if isinstance(data, dict) else type(data).__name__})"
-        )
-    return {
-        "access_token": data["access_token"],
-        "refresh_token": data.get("refresh_token", refresh_token),
-    }
+    access = data.get("access_token")
+    new_refresh = data.get("refresh_token")
+    if not isinstance(new_refresh, str) or not new_refresh:
+        new_refresh = refresh_token
+    if not isinstance(access, str) or not access:
+        raise SkylightAuthError(f"Refresh exchange: no access_token (keys: {sorted(data)})")
+    return {"access_token": access, "refresh_token": new_refresh}
 
 
 async def exchange_authorization_code(
@@ -1413,19 +1414,15 @@ async def exchange_authorization_code(
         headers=headers,
         timeout=aiohttp.ClientTimeout(total=15),
     ) as resp:
-        text = await resp.text()
+        text = await resp.text(errors="replace")
         if resp.status != 200:
             raise SkylightAuthError(
                 f"Authorization code exchange failed ({resp.status}): {text[:200]}"
             )
         data = _oauth_json(text, "Code exchange")
-    if not data.get("access_token") or not data.get("refresh_token"):
+    access = data.get("access_token")
+    refresh = data.get("refresh_token")
+    if not isinstance(access, str) or not access or not isinstance(refresh, str) or not refresh:
         # Keys only: a partial response can contain a live token.
-        raise SkylightAuthError(
-            "Code exchange: missing tokens "
-            f"(keys: {sorted(data) if isinstance(data, dict) else type(data).__name__})"
-        )
-    return {
-        "access_token": data["access_token"],
-        "refresh_token": data["refresh_token"],
-    }
+        raise SkylightAuthError(f"Code exchange: missing tokens (keys: {sorted(data)})")
+    return {"access_token": access, "refresh_token": refresh}
