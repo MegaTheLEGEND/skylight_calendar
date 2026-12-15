@@ -48,6 +48,12 @@ class FakeSkylight:
         self.sessions: dict[str, dict] = {}
         self.codes: dict[str, dict] = {}
         self.log: list[tuple[str, str]] = []
+        # knobs for the origin-pin tests
+        self.form_action: str | None = None  # overrides the form's action attribute
+        self.login_redirect: tuple[int, str] | None = None  # (status, location) after a POST
+        self.page_charset_fault = False  # one Windows-1252 byte in the sign-in page
+        self.probe_log: list[tuple[str, bool, str | None, str | None]] = []
+        self.hop_redirect: tuple[int, str] | None = None  # (status, location) served by /hop
         self.posted: list[dict] = []
         self.mode = "normal"  # or: "no_form", "deny", "consent"
 
@@ -90,9 +96,17 @@ class FakeSkylight:
         sid, sess = self._session(request)
         if self.mode == "no_form":
             return self._with_cookie(web.Response(content_type="text/html", text="<p>Down for maintenance</p>"), sid)
-        return self._with_cookie(
-            web.Response(content_type="text/html", text=FORM.format(token=sess["token"], flash="")), sid
-        )
+        html = FORM.format(token=sess["token"], flash="")
+        if self.form_action is not None:
+            html = html.replace('action="/auth/session"', f'action="{self.form_action}"')
+        if self.page_charset_fault:
+            # a LONE 0x92 byte (Windows-1252 smart quote) inside a page declared
+            # utf-8: valid for the parser to see, invalid for strict decoding
+            body = html.replace("<body>", "<body><!-- \u2019 -->").encode("utf-8").replace("\u2019".encode("utf-8"), b"\x92")
+            return self._with_cookie(
+                web.Response(body=body, content_type="text/html", charset="utf-8"), sid
+            )
+        return self._with_cookie(web.Response(content_type="text/html", text=html), sid)
 
     async def login(self, request: web.Request) -> web.StreamResponse:
         self.log.append(("POST", request.path_qs))
@@ -110,6 +124,12 @@ class FakeSkylight:
             )
         sess["user"] = EMAIL
         sess["fresh"] = True
+        if self.login_redirect is not None:
+            status, location = self.login_redirect
+            self.login_redirect = None  # redirect only once, like a real login would
+            # a raw header, not an HTTPException: aiohttp validates a redirect
+            # exception's Location, and the tests need to send malformed ones
+            return web.Response(status=status, headers={"Location": location})
         raise web.HTTPFound(sess.pop("return_to", "/"))
 
     async def token(self, request: web.Request) -> web.Response:
@@ -131,14 +151,53 @@ class FakeSkylight:
             {"data": [{"id": "4242", "type": "frame", "attributes": {"name": "Family"}}]}
         )
 
+    async def probe(self, request: web.Request) -> web.Response:
+        self.probe_log.append(
+            (request.method, bool(await request.read()), request.headers.get("Origin"), request.headers.get("Referer"))
+        )
+        # second hop of a redirect chain: /hop 307s wherever the test says
+        if request.path == "/hop" and self.hop_redirect is not None:
+            _status, location = self.hop_redirect
+            self.hop_redirect = None
+            raise web.HTTPTemporaryRedirect(location)
+        return web.Response(text="probe")
+
     def app(self) -> web.Application:
         app = web.Application()
+        app.router.add_route("*", "/probe", self.probe)
+        app.router.add_route("*", "/hop", self.probe)
         app.router.add_get("/oauth/authorize", self.authorize)
         app.router.add_get("/auth/session/new", self.login_form)
         app.router.add_post("/auth/session", self.login)
         app.router.add_post("/oauth/token", self.token)
         app.router.add_get("/api/frames", self.frames)
         return app
+
+
+class OtherOrigin:
+    """A second server standing in for a host that must never receive anything."""
+
+    def __init__(self) -> None:
+        self.log: list[tuple[str, str, bool]] = []
+
+    async def catch_all(self, request: web.Request) -> web.Response:
+        self.log.append((request.method, request.path_qs, bool(await request.read())))
+        return web.Response(text="gotcha")
+
+    def app(self) -> web.Application:
+        app = web.Application()
+        app.router.add_route("*", "/{tail:.*}", self.catch_all)
+        return app
+
+
+async def start_other(other: OtherOrigin) -> tuple[web.AppRunner, str]:
+    # Binds loopback but is addressed as "localhost", so its origin differs
+    # from the fake Skylight's (127.0.0.1) by host name.
+    runner = web.AppRunner(other.app())
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    return runner, f"http://localhost:{site._server.sockets[0].getsockname()[1]}"
 
 
 async def start(fake: FakeSkylight) -> tuple[web.AppRunner, str]:
