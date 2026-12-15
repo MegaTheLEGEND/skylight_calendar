@@ -54,11 +54,14 @@ async def async_setup_entry(
 
 
 class SkylightDeviceBinarySensor(SkylightDeviceEntity, BinarySensorEntity):
-    """Device state the frame reports but doesn't accept writes for.
+    """Device state the frame reports.
 
-    ``currently_sleeping`` is distinct from the ``sleep_mode_on`` switch: the
-    switch is whether the schedule is armed, this is whether the screen is off
-    right now.
+    ``currently_sleeping`` ("Screen asleep") is distinct from the
+    ``sleep_mode_on`` switch: that switch is whether the schedule is armed,
+    this is whether the screen is off right now. The ``SkylightSleepingSwitch``
+    exposes the same state and can act on it, so per docs/design.md (principle
+    1) "Screen asleep" is redundant: it stays only so existing automations keep
+    working — deprecated, to be removed in a future major release.
     """
 
     def __init__(

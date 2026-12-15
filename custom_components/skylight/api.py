@@ -496,6 +496,23 @@ class SkylightAPI:
             json_body=attributes,
         )
 
+    async def set_device_sleeping(
+        self, frame_id: str, device_id: str, sleeping: bool
+    ) -> dict:
+        """Sleep the screen now (``start_sleep``) or wake it (``end_sleep``).
+
+        This is the app's "Sleep now" — the website has no such control. The
+        route was read out of the Android app's bundle (2.36.0,
+        ``updateDeviceSleep``): a POST with no body onto one of two action
+        paths. Nothing here touches the sleep schedule; the resulting state
+        is the device's ``currently_sleeping``.
+        """
+        action = "start_sleep" if sleeping else "end_sleep"
+        return await self._request(
+            "POST",
+            f"/api/frames/{_id(frame_id)}/devices/{_id(device_id)}/{action}",
+        )
+
     async def get_alarms(self, frame_id: str, device_id: str) -> list[dict]:
         """Alarms on a Buddy, as ``{id, attributes}``.
 

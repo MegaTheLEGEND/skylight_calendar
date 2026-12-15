@@ -143,13 +143,15 @@ Saving reloads the integration. Frame settings and connected-calendar lists are 
 | `calendar` | One combined calendar, plus one per Skylight source calendar | Polls 14 days back to 60 days ahead; a calendar view outside that range is fetched from Skylight when you open it (and falls back to the polled events if that fetch fails). `calendar.get_events` works. Create events on the combined calendar; edit and delete them on any writable source calendar. |
 | `todo` | One per Skylight list (Grocery, To-Do, custom lists), plus one chore list per family member | Add, rename, complete and delete. A chore added to a person's list is assigned to them, and its due date sets the chore's day. |
 | `sensor` | See [Sensors](#sensors) | Full details are in each sensor's attributes, for dashboards and automations. |
-| `switch` | Sleep mode, night light, show captions, show heart, blur effect, start sound, side by side | Changes the frame directly. |
+| `switch` | Sleeping, sleep mode, night light, show captions, show heart, blur effect, start sound, side by side | Changes the frame directly. **Sleeping** is the app's "Sleep now" and wake; the rest are settings. |
 | `number` | Brightness (0–255), slideshow speed (0–240 s), night light brightness, sleep sound volume | Changes the frame directly. |
 | `time` | Sleeps at, wakes at | The frame's sleep schedule. |
-| `binary_sensor` | Screen asleep, activated | Read-only. *Screen asleep* is whether the display is off right now; the *sleep mode* switch is whether the schedule is on. |
+| `binary_sensor` | Screen asleep (deprecated), activated | Read-only. *Screen asleep* is whether the display is off right now — the same state as the **Sleeping** switch, which can also act on it, so it stays only for existing automations and will be removed in a future release. The *sleep mode* switch is whether the schedule is on. |
 | `image` | Latest frame photo | |
 
 Entities are only created for settings your frame reports. What Skylight reports varies by hardware, and a missing setting means "not supported on this frame" rather than "off". `sleep_mode`, `nightlight_color`, `sleep_sound` and `slideshow_style` are read-only diagnostic sensors instead of drop-down controls: only one value of each has ever been seen, and a guessed list of options would give controls that fail.
+
+**Sleeping** (`switch.<frame>_sleeping`) is the app's "Sleep now" and wake. It is separate from **Sleep mode**, which arms the schedule: turn Sleeping on and the screen sleeps now, turn it off and it wakes. The switch shows the frame's own state, so a natural wake — the schedule reaching *wakes at*, or someone tapping the frame — shows up as the switch turning off on its own within the Frame settings poll (10 minutes by default). Automations should call `switch.turn_on` and `switch.turn_off`, which always act; `switch.toggle` decides from the last polled state and can be one poll behind after a natural wake.
 
 ### Sensors
 
@@ -320,6 +322,20 @@ actions:
   - action: notify.notify
     data:
       message: "🎉 Sam just passed 100 stars!"
+```
+
+**Sleep the frame when the alarm is armed** (and the mirror image — `switch.turn_off` on `to: disarmed` — wakes it):
+
+```yaml
+alias: Frame sleeps when we leave
+triggers:
+  - trigger: state
+    entity_id: alarm_control_panel.home
+    to: armed_away
+actions:
+  - action: switch.turn_on
+    target:
+      entity_id: switch.kitchen_sleeping
 ```
 
 **Dinner reminder with the dish name:**
