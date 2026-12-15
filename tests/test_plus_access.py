@@ -72,6 +72,8 @@ class RemoveStarsPreCheckTests(unittest.IsolatedAsyncioTestCase):
 
         async def get_plus_access():
             calls.append("plus")
+            if fail == "auth":
+                raise self.scope["SkylightAuthError"]("401")
             if fail:
                 raise self.scope["SkylightAPIError"]("down")
             return plus
@@ -98,6 +100,13 @@ class RemoveStarsPreCheckTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_failed_precheck_lets_skylight_decide(self):
         api = self.api(None, fail=True)
+        await self.scope["_remove_stars"](api, "111", self.schema({"stars": 1, "category_ids": ["67892"]}))
+        self.assertEqual(api.calls[-1], ("adjust", ["67892"], -1))
+
+    async def test_an_auth_failure_on_the_precheck_lets_skylight_decide(self):
+        # SkylightAuthError is not a SkylightAPIError: it needs its own catch,
+        # or a 401 on the pre-check would abort before Skylight's own answer
+        api = self.api(None, fail="auth")
         await self.scope["_remove_stars"](api, "111", self.schema({"stars": 1, "category_ids": ["67892"]}))
         self.assertEqual(api.calls[-1], ("adjust", ["67892"], -1))
 

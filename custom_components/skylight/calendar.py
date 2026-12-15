@@ -191,7 +191,12 @@ def _parse_rrule(rule: str | None) -> dict[str, Any] | None:
     """The RRULE subset Skylight's own UI produces, or None for anything else.
 
     Supported: FREQ DAILY/WEEKLY/MONTHLY/YEARLY, INTERVAL, weekly BYDAY,
-    UNTIL (date or UTC datetime), WKST. Everything else — COUNT, BYMONTHDAY,
+    UNTIL (date or UTC datetime), WKST. UNTIL is inclusive. On an all-day
+    series a datetime UNTIL is read as its own calendar date (a date encoded
+    as midnight, whatever the zone); on a timed series an aware UNTIL is
+    compared in the series' zone and a naive one as HA-local wall time
+    (RFC 5545 requires UTC there, so a naive value is a generator's
+    shorthand). Everything else — COUNT, BYMONTHDAY,
     ordinal weekdays, other frequencies — returns None, and the master row is
     shown unexpanded rather than on wrong days. COUNT is refused on purpose:
     the row is anchored at its first occurrence inside the polled range, not
@@ -273,13 +278,16 @@ def _occurrences(
     window_end: date | datetime,
     not_before: date | datetime | None = None,
 ):
-    """Yield ``(start, end)`` per occurrence from the anchor through ``window_end``.
+    """Yield ``(start, end)`` per occurrence from the anchor, starting before ``window_end``.
 
-    The anchor is an occurrence itself. The local wall clock is stepped a day
-    at a time and the tzinfo re-attached, so a series keeps its wall time
-    across DST changes; the duration is preserved. Occurrences ending at or
-    before ``not_before`` are skipped without counting against the cap, so a
-    long-running daily series still fills a view far ahead of its anchor.
+    The anchor is an occurrence itself; ``window_end`` is exclusive (an
+    occurrence starting exactly there — an all-day one on a bare-date
+    ``window_end`` included — is not produced). The local wall clock is
+    stepped a day at a time and the tzinfo re-attached, so a series keeps its
+    wall time across DST changes; the duration is preserved. Occurrences
+    ending at or before ``not_before`` are skipped without counting against
+    the cap, so a long-running daily series still fills a view far ahead of
+    its anchor.
     """
     all_day = not isinstance(anchor_start, datetime)
     if all_day:
