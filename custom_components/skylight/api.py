@@ -148,6 +148,75 @@ class SkylightAPIError(Exception):
     record id is refused (see ``_id`` and ``_PATH_RE``)."""
 
 
+_BUCKET_RE = _re.compile(r"[a-z0-9][a-z0-9.-]*")
+
+
+def _body_hint(text: str) -> str:
+    """Describe an unexpected body by length and character class — never by content.
+
+    A 200 from the OAuth endpoint or the credentials route can hold live
+    tokens even when it does not parse: trailing junk, a leading PHP notice,
+    a UTF-8 BOM. So no branch of this function may quote the body.
+    """
+    first = text.lstrip("\ufeff \t\r\n")[:1]
+    size = len(text.encode("utf-8", errors="replace"))
+    if first == "<":
+        return f"an HTML page ({size} bytes)"
+    if first in ("{", "["):
+        return f"{size} bytes starting with JSON"
+    return f"{size} bytes of non-JSON text"
+
+
+def _attrs(obj: Any) -> dict:
+    """The ``attributes`` object of a row, or ``{}`` when it is not an object."""
+    attrs = obj.get("attributes") if isinstance(obj, dict) else None
+    return attrs if isinstance(attrs, dict) else {}
+
+
+def _parse_json(text: str, what: str) -> Any:
+    """Parse a 200 body, turning a non-JSON body into ``SkylightAPIError``.
+
+    A 200 is not proof of JSON: captive portals, maintenance pages and WAF
+    interstitials answer 200 with HTML. Callers map ``SkylightAPIError`` to a
+    ``HomeAssistantError``; a bare ``ValueError`` would reach the log as a
+    traceback instead.
+    """
+    try:
+        return _json.loads(text)
+    except ValueError as err:
+        raise SkylightAPIError(f"{what} → 200 with a non-JSON body: {_body_hint(text)}") from err
+
+
+def _data_rows(resp: Any, what: str) -> list[dict]:
+    """The ``data`` rows of a collection response, each an object.
+
+    A 200 whose body is a JSON list or ``null`` would otherwise fail later with
+    a bare ``AttributeError`` on ``.get``; that is an API error. Rows that are
+    not objects are dropped — a partial or odd feed must not take the rest of
+    the collection down with it.
+    """
+    if not isinstance(resp, dict):
+        raise SkylightAPIError(f"{what} → 200 with an unexpected shape ({type(resp).__name__})")
+    rows = resp.get("data", [])
+    if not isinstance(rows, list):
+        raise SkylightAPIError(f"{what} → 200 with an unexpected shape (data is {type(rows).__name__})")
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def _oauth_json(text: str, what: str) -> dict:
+    """Parse a 200 from the OAuth endpoint; anything but a JSON object is an auth error.
+
+    Never echoes the body (see ``_body_hint``): a 200 here can hold tokens.
+    """
+    try:
+        data = _json.loads(text)
+    except ValueError as err:
+        raise SkylightAuthError(f"{what}: non-JSON response ({_body_hint(text)})") from err
+    if not isinstance(data, dict):
+        raise SkylightAuthError(f"{what}: unexpected response shape ({type(data).__name__})")
+    return data
+
+
 def auth_error_message(action: str) -> str:
     """User-facing message for an auth failure while doing ``action``."""
     return (
@@ -331,7 +400,7 @@ class SkylightAPI:
             if resp.status == 304 and cache_key is not None:
                 cached = self._etags.get(cache_key)
                 if cached is not None:
-                    return _json.loads(cached[1]) if cached[1] else {}
+                    return _parse_json(cached[1], f"{method} {path} (cached body)") if cached[1] else {}
                 # Server said "unchanged" but we have nothing to show for it;
                 # drop the validator and let the caller retry cleanly.
                 _LOGGER.debug("Skylight 304 on %s with no cached body", path)
@@ -350,7 +419,10 @@ class SkylightAPI:
             if resp.status == 401:
                 raise SkylightAuthError("Skylight auth failed after refresh")
             if resp.status >= 400:
-                text = await resp.text()
+                # errors="replace": a maintenance/portal page can carry bytes
+                # outside its declared charset, and resp.text() would raise a
+                # UnicodeDecodeError before any of the handling below runs.
+                text = await resp.text(errors="replace")
                 # Echo the payload back on validation failures. Skylight's 4xx
                 # bodies name the offending field but never what we sent, and
                 # that's the only thing separating a wrong key name from a wrong
@@ -369,7 +441,15 @@ class SkylightAPI:
                 raise SkylightAPIError(
                     f"{method} {path} → {resp.status}: {text[:200]}{detail}"
                 )
-            text = await resp.text()
+            text = await resp.text(errors="replace")
+            if not text:
+                # An empty 200 (e.g. a DELETE) is {}. It is not cached even with
+                # an ETag: nothing to replay, and one refetch costs nothing.
+                return {}
+            # Parse BEFORE caching: a 200 with a non-JSON body (captive portal,
+            # maintenance page, WAF interstitial) must not poison the ETag
+            # cache for the next 304. Statuses lie; bodies tell.
+            result = _parse_json(text, f"{method} {path}")
             if cache_key is not None and (etag := resp.headers.get("ETag")):
                 # Bound the cache: calendar/chore windows shift daily, so keys
                 # accumulate slowly. Clearing wholesale is fine — worst case is
@@ -377,9 +457,7 @@ class SkylightAPI:
                 if len(self._etags) >= 64:
                     self._etags.clear()
                 self._etags[cache_key] = (etag, text)
-            if not text:
-                return {}
-            return _json.loads(text)
+            return result
 
     async def _refresh_access_token(self, stale_token: str | None = None) -> None:
         async with self._refresh_lock:
@@ -413,20 +491,25 @@ class SkylightAPI:
                     headers=headers,
                     timeout=aiohttp.ClientTimeout(total=15),
                 ) as resp:
-                    body = await resp.text()
+                    body = await resp.text(errors="replace")
                     if resp.status != 200:
                         raise SkylightAuthError(
                             f"OAuth refresh failed ({resp.status}): {body[:200]}"
                         )
-                    data = _json.loads(body)
+                    # A 200 that is not a JSON object (an HTML sign-in page, a
+                    # captive portal, a list) is an auth failure, not a traceback.
+                    data = _oauth_json(body, "OAuth refresh")
             except (TimeoutError, aiohttp.ClientError) as err:
                 # A network failure while refreshing is not an auth failure —
                 # surface it as an API error so callers' mapped catches see it.
                 raise SkylightAPIError(f"OAuth refresh failed: {err}") from err
 
             new_access = data.get("access_token")
-            new_refresh = data.get("refresh_token", self._refresh_token)
-            if not new_access:
+            new_refresh = data.get("refresh_token")
+            if not isinstance(new_refresh, str) or not new_refresh:
+                # present-but-null must not store None as the refresh token
+                new_refresh = self._refresh_token
+            if not isinstance(new_access, str) or not new_access:
                 raise SkylightAuthError(
                     "OAuth refresh: no access_token in response "
                     f"(keys: {sorted(data) if isinstance(data, dict) else type(data).__name__})"
@@ -453,11 +536,11 @@ class SkylightAPI:
         ``household_name`` ("Byrd & Malone") — that's what the app displays and
         what a user will recognise in the frame picker.
         """
-        data = await self._request("GET", "/api/frames", cacheable=True)
+        rows = _data_rows(await self._request("GET", "/api/frames", cacheable=True), "GET /api/frames")
         out = []
-        for item in data.get("data", []):
+        for item in rows:
             fid = item.get("id")
-            attrs = item.get("attributes", {}) or {}
+            attrs = _attrs(item)
             name = attrs.get("household_name") or attrs.get("name")
             if fid:
                 out.append({"id": str(fid), "name": name or f"Skylight Frame {fid}"})
@@ -475,12 +558,11 @@ class SkylightAPI:
         `/api/frames/{fid}/devices/{did}`. Returns each device as a dict with
         {id, attributes}.
         """
-        resp = await self._request(
-            "GET", f"/api/frames/{_id(frame_id)}/devices", cacheable=True
-        )
+        path = f"/api/frames/{_id(frame_id)}/devices"
+        rows = _data_rows(await self._request("GET", path, cacheable=True), f"GET {path}")
         return [
-            {"id": str(d.get("id")), "attributes": d.get("attributes", {}) or {}}
-            for d in resp.get("data", [])
+            {"id": str(d.get("id")), "attributes": _attrs(d)}
+            for d in rows
             if d.get("id") is not None
         ]
 
@@ -521,12 +603,11 @@ class SkylightAPI:
 
         Only the collection route exists — ``GET .../alarms/{id}`` is a 404.
         """
-        resp = await self._request(
-            "GET", f"/api/frames/{_id(frame_id)}/devices/{_id(device_id)}/alarms"
-        )
+        path = f"/api/frames/{_id(frame_id)}/devices/{_id(device_id)}/alarms"
+        rows = _data_rows(await self._request("GET", path), f"GET {path}")
         return [
-            {"id": str(a.get("id")), "attributes": a.get("attributes", {}) or {}}
-            for a in resp.get("data", [])
+            {"id": str(a.get("id")), "attributes": _attrs(a)}
+            for a in rows
             if a.get("id") is not None
         ]
 
@@ -1164,10 +1245,31 @@ class SkylightAPI:
         import uuid as _uuid
 
         creds_resp = await self.get_cloud_upload_credentials()
-        creds = creds_resp["data"]["credentials"]
-        bucket = creds_resp["data"]["bucket"]
-        region = creds_resp["data"]["region"]
-        prefix = creds_resp["data"]["key_prefix"].rstrip("/")
+        try:
+            data = creds_resp["data"]
+            creds = data["credentials"]
+            bucket = data["bucket"]
+            region = data["region"]
+            prefix = data["key_prefix"].rstrip("/")
+            missing = [k for k in ("access_key_id", "secret_access_key", "session_token") if k not in creds]
+            if missing:
+                raise KeyError(", ".join(missing))
+            if not isinstance(prefix, str) or not prefix:
+                raise TypeError("key_prefix must be a non-empty string")
+            if not all(isinstance(v, str) and _BUCKET_RE.fullmatch(v) for v in (bucket, region)):
+                # A tampered or odd response must not steer the signed PUT to
+                # another host (S7 note) — and a bracket would blow up in the
+                # URL parser inside the signer, outside this except.
+                raise TypeError("bucket and region must be plain host labels")
+            if not all(isinstance(creds[k], str) and creds[k] for k in ("access_key_id", "secret_access_key", "session_token")):
+                raise TypeError("credentials must be non-empty strings")
+        except (KeyError, TypeError, AttributeError) as err:
+            # A 200 with an unexpected shape must not surface as a bare
+            # KeyError/TypeError/AttributeError; name the call and what failed.
+            raise SkylightAPIError(
+                f"GET /api/messages/cloud_upload_credentials → 200 but malformed "
+                f"({type(err).__name__}: {err}); cannot upload"
+            ) from err
         key = f"{prefix}/{_uuid.uuid4()}.{ext}"
         s3_url = f"https://{bucket}.s3.{region}.amazonaws.com/{key}?x-id=PutObject"
 
@@ -1191,7 +1293,7 @@ class SkylightAPI:
                 s3_url, data=file_data, headers=put_headers, timeout=_UPLOAD_TIMEOUT
             ) as resp:
                 if resp.status not in (200, 204):
-                    text = await resp.text()
+                    text = await resp.text(errors="replace")
                     raise SkylightAPIError(
                         f"S3 upload failed {resp.status}: {text[:200]}"
                     )
@@ -1258,19 +1360,17 @@ async def exchange_refresh_token(
         headers=headers,
         timeout=aiohttp.ClientTimeout(total=15),
     ) as resp:
-        text = await resp.text()
+        text = await resp.text(errors="replace")
         if resp.status != 200:
             raise SkylightAuthError(f"Refresh exchange failed ({resp.status}): {text[:200]}")
-        data = _json.loads(text)
-    if not data.get("access_token"):
-        raise SkylightAuthError(
-            "Refresh exchange: no access_token "
-            f"(keys: {sorted(data) if isinstance(data, dict) else type(data).__name__})"
-        )
-    return {
-        "access_token": data["access_token"],
-        "refresh_token": data.get("refresh_token", refresh_token),
-    }
+        data = _oauth_json(text, "Refresh exchange")
+    access = data.get("access_token")
+    new_refresh = data.get("refresh_token")
+    if not isinstance(new_refresh, str) or not new_refresh:
+        new_refresh = refresh_token
+    if not isinstance(access, str) or not access:
+        raise SkylightAuthError(f"Refresh exchange: no access_token (keys: {sorted(data)})")
+    return {"access_token": access, "refresh_token": new_refresh}
 
 
 async def exchange_authorization_code(
@@ -1315,19 +1415,15 @@ async def exchange_authorization_code(
         headers=headers,
         timeout=aiohttp.ClientTimeout(total=15),
     ) as resp:
-        text = await resp.text()
+        text = await resp.text(errors="replace")
         if resp.status != 200:
             raise SkylightAuthError(
                 f"Authorization code exchange failed ({resp.status}): {text[:200]}"
             )
-        data = _json.loads(text)
-    if not data.get("access_token") or not data.get("refresh_token"):
+        data = _oauth_json(text, "Code exchange")
+    access = data.get("access_token")
+    refresh = data.get("refresh_token")
+    if not isinstance(access, str) or not access or not isinstance(refresh, str) or not refresh:
         # Keys only: a partial response can contain a live token.
-        raise SkylightAuthError(
-            "Code exchange: missing tokens "
-            f"(keys: {sorted(data) if isinstance(data, dict) else type(data).__name__})"
-        )
-    return {
-        "access_token": data["access_token"],
-        "refresh_token": data["refresh_token"],
-    }
+        raise SkylightAuthError(f"Code exchange: missing tokens (keys: {sorted(data)})")
+    return {"access_token": access, "refresh_token": refresh}
