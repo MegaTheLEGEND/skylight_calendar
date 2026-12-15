@@ -376,6 +376,7 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 | `skylight.get_calendars` | List the calendars connected to the frame (name, account, IDs and whether each is editable), for the `calendar` field. Returns data. |
 | `skylight.get_photos` | List the photos and videos on the frame with their IDs, newest first, to find the `message_id` for `delete_photo`. Returns data. |
 | `skylight.get_events` | List events with their IDs and family members. Returns data. |
+| `skylight.get_meals` | List planned meals between two dates with slot, recipe and per-date counts. Returns data. |
 | `skylight.update_event` | Change an event's title, time, notes, place or family members. |
 | `skylight.delete_event` | Permanently delete one event. |
 | `skylight.create_chore` | Add a chore for one or more family members. Skylight creates one chore per person. |
@@ -598,6 +599,21 @@ data:
   query: pajama
 response_variable: found
 ```
+
+### Reading the meal plan for a date range
+
+The `All meals` sensor covers the week ahead; `skylight.get_meals` answers any range with the same rows (`slot`, `dates`, `recipe_title`, `note`), plus `by_slot` and `by_date` counts. `slot` filters by the frame's own label, case-insensitively.
+
+```yaml
+action: skylight.get_meals
+data:
+  start: "2026-12-20"
+  end: "2026-12-26"
+  slot: dinner
+response_variable: dinners
+```
+
+`dinners.meals` is a list; `dinners.by_date["2026-12-22"]` is how many meals land on that day.
 
 ```yaml
 action: skylight.update_event

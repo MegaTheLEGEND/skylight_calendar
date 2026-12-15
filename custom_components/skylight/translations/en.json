@@ -199,6 +199,28 @@
         }
       }
     },
+    "get_meals": {
+      "name": "Get meals",
+      "description": "List planned meals between two dates with their slot, recipe and per-date counts. The ranged companion to the All meals sensor.",
+      "fields": {
+        "start": {
+          "name": "Start",
+          "description": "First day to list. Defaults to today."
+        },
+        "end": {
+          "name": "End",
+          "description": "Last day to list (inclusive). Defaults to 6 days after Start."
+        },
+        "slot": {
+          "name": "Slot",
+          "description": "Only meals in this slot, by its label on the frame (Breakfast, Dinner, …) or its category ID. Case-insensitive."
+        },
+        "frame_id": {
+          "name": "Frame ID",
+          "description": "Target frame ID. Only required when multiple Skylight frames are configured. When omitted, the single configured frame is used."
+        }
+      }
+    },
     "get_rewards": {
       "name": "Get rewards",
       "description": "List rewards with their IDs, star cost and family member, for use with Redeem reward.",
