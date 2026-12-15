@@ -76,6 +76,18 @@ def fake_skylight(log):
         log.append((request.method, request.path, None, request.headers.get("Authorization")))
         return web.Response(status=204)
 
+    async def device_action(request):
+        # The app's "Sleep now" / wake: POST …/devices/{id}/start_sleep|end_sleep
+        # with no body at all (Skylight 2.36.0, updateDeviceSleep). The live
+        # response shape is not yet verified, so the "silent" device answers
+        # like an endpoint that returns nothing.
+        raw = await request.text()
+        log.append((request.method, request.path, raw, request.headers.get("Authorization")))
+        if request.match_info["device"] == "silent":
+            return web.Response(status=204)
+        return web.json_response({"data": {"id": request.match_info["device"],
+                                           "attributes": {"currently_sleeping": True}}})
+
     async def delete_message(request):
         # The website's delete for an uploaded photo (captured 2026-12-14):
         # DELETE on the message resource. "gone" answers like an endpoint
@@ -107,6 +119,7 @@ def fake_skylight(log):
     app.router.add_put("/api/frames/{frame}/chores/{chore}/completions", completions)
     app.router.add_put("/api/frames/{frame}/chores/{chore}", update)
     app.router.add_delete("/api/frames/{frame}/chores/{chore}", delete)
+    app.router.add_post("/api/frames/{frame}/devices/{device}/{action}", device_action)
     app.router.add_delete("/api/frames/{frame}/messages/{id}", delete_message)
     app.router.add_get("/api/frames/{frame}/messages", messages)
     return app
@@ -246,6 +259,18 @@ class ApiHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.log[0][2], {"page_token": "t2"})
         self.assertEqual([item["id"] for item in resp["data"]], ["3333333"])
         self.assertFalse(resp["meta"]["has_next"])
+
+    async def test_sleep_now_is_a_bodyless_post_to_start_sleep(self):
+        await self.api.set_device_sleeping("f1", "d1", True)
+        self.assertEqual(self.log[0][:3], ("POST", "/api/frames/f1/devices/d1/start_sleep", ""))
+        self.assertEqual(self.log[0][3], "Bearer access")
+
+    async def test_wake_is_a_bodyless_post_to_end_sleep(self):
+        await self.api.set_device_sleeping("f1", "d1", False)
+        self.assertEqual(self.log[0][:3], ("POST", "/api/frames/f1/devices/d1/end_sleep", ""))
+
+    async def test_an_empty_response_does_not_raise(self):
+        self.assertEqual(await self.api.set_device_sleeping("f1", "silent", True), {})
 
 
 if __name__ == "__main__":
