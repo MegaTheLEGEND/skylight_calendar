@@ -23,7 +23,7 @@ from pathlib import Path
 try:
     import aiohttp
     import fake_skylight_auth as fake_mod
-    from test_password_login import load_password_login
+    from test_password_login import allow_fake_origin, load_password_login
 except ImportError:  # pragma: no cover
     aiohttp = None
 
@@ -89,6 +89,7 @@ class BrowserStepAgainstFakeSkylight(unittest.IsolatedAsyncioTestCase):
         self.runner, self.base = await fake_mod.start(self.fake)
         self.authorize = load_authorize_url(self.base)
         self.pl = load_password_login()
+        allow_fake_origin(self.pl)
 
     async def asyncTearDown(self):
         await self.runner.cleanup()

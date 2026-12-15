@@ -22,15 +22,20 @@ Kept free of Home Assistant imports so the offline tests can load it directly.
 
 from __future__ import annotations
 
-from html.parser import HTMLParser
 import logging
 import urllib.parse as _up
+from html.parser import HTMLParser
 
 import aiohttp
 
 _LOGGER = logging.getLogger(__name__)
 
 _MAX_REDIRECTS = 10
+# The only hosts the sign-in form may be posted to. Skylight hosts its own
+# sign-in; a page that names any other action (a compromised page, a captive
+# portal, a MITM) must never be handed the user's password.
+_SIGNIN_HOSTS = ("ourskylight.com",)
+_SIGNIN_SCHEMES = ("https",)
 _TIMEOUT = aiohttp.ClientTimeout(total=20)
 _SESSION_PATH = "/auth/session"
 _HEADERS = {
@@ -112,6 +117,31 @@ def _code_from(location: str, redirect_uri: str) -> str | None:
     return code
 
 
+def _is_allowed_signin_target(
+    url: str, hosts: tuple[str, ...] | None = None, schemes: tuple[str, ...] | None = None
+) -> bool:
+    """Whether ``url`` is Skylight's own hosted sign-in.
+
+    HTTPS on Skylight's domain or a subdomain — nothing over plain HTTP, no
+    other host, and a URL with userinfo (``https://user:pw@host``) is refused
+    outright. The offline tests pass their own host and scheme.
+    """
+    hosts = _SIGNIN_HOSTS if hosts is None else hosts
+    schemes = _SIGNIN_SCHEMES if schemes is None else schemes
+    parts = _up.urlparse(url)
+    host = (parts.hostname or "").lower()
+    if not host or parts.username is not None or parts.password is not None:
+        return False
+    if parts.scheme not in schemes:
+        return False
+    return any(host == allowed or host.endswith("." + allowed) for allowed in hosts)
+
+
+def _same_origin(a: str, b: str) -> bool:
+    pa, pb = _up.urlparse(a), _up.urlparse(b)
+    return (pa.scheme, pa.netloc) == (pb.scheme, pb.netloc)
+
+
 async def _follow(
     session: aiohttp.ClientSession,
     method: str,
@@ -124,6 +154,11 @@ async def _follow(
     Returns ``(code, final_url, body)``. ``code`` is set as soon as a redirect
     points at ``redirect_uri``, which is never requested. Otherwise the final
     page's URL and HTML are returned.
+
+    A 307/308 re-sends the body, so it is only followed when it stays on the
+    same origin: the sign-in POST carries the user's password and must never
+    be forwarded to another host. 301/302/303 drop the body (as browsers do
+    after a POST).
     """
     headers = _HEADERS | kwargs.pop("headers", {})
     for _ in range(_MAX_REDIRECTS):
@@ -143,14 +178,19 @@ async def _follow(
                 code = _code_from(location, redirect_uri)
                 if code:
                     return code, location, ""
-                # As a browser does, a 303 (and a 302 after a POST) becomes a GET.
-                if resp.status in (302, 303):
+                carries_body = "data" in kwargs
+                if resp.status in (307, 308) and carries_body and not _same_origin(location, str(resp.url)):
+                    raise SkylightLoginError(
+                        f"Refusing to forward the sign-in to another host on a {resp.status} redirect"
+                    )
+                # As a browser does, a 301/302/303 after a POST becomes a GET.
+                if resp.status in (301, 302, 303):
                     method = "GET"
                     kwargs.pop("data", None)
                     headers = _HEADERS
                 url = location
                 continue
-            body = await resp.text()
+            body = await resp.text(errors="replace")
             return None, str(resp.url), body
     raise SkylightLoginError("Too many redirects during sign-in")
 
@@ -186,6 +226,13 @@ async def async_fetch_authorization_code(
         fields["email"] = email
         fields["password"] = password
         action = _up.urljoin(page_url, form.action)
+        if not _is_allowed_signin_target(action):
+            # Never hand the password to a host Skylight didn't name. Say
+            # which host was asked for, never what would have been sent.
+            raise SkylightLoginError(
+                "Refusing to post the sign-in to "
+                f"{_up.urlparse(action).hostname or 'an unnamed host'}: only Skylight's own sign-in is allowed"
+            )
         origin = "{0.scheme}://{0.netloc}".format(_up.urlparse(action))
 
         code, page_url, html = await _follow(
