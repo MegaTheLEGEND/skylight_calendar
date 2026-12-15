@@ -5,7 +5,9 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import date, datetime, timedelta
 import logging
+import math
 import mimetypes
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -1340,11 +1342,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
         api: SkylightAPI = entry_data["api"]
         frame_id: str = entry_data["frame_id"]
 
-        # Three things here touch the filesystem — the allowlist check
+        # Four things here touch the filesystem — the allowlist check
         # (hass.config.is_allowed_path does Path.exists() and resolve()), the
-        # existence stat and the read — so all three run inside the executor
-        # job below, in that order: a disallowed path is refused before it is
-        # ever stat'ed, and an oversized file before it is ever read.
+        # existence stat, the size check on the open handle and the read — so
+        # all four run inside the executor job below, in that order: a
+        # disallowed path is refused before it is ever stat'ed, and an
+        # oversized file before more than MAX_UPLOAD_BYTES + 1 are read.
         # Path(), expanduser() and suffix are cheap.
         path = Path(file_path).expanduser()
 
@@ -1354,11 +1357,17 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 raise UploadPathNotAllowed(str(path))
             if not path.is_file():
                 raise FileNotFoundError(f"File not found: {path}")
-            # Size from the stat, before a single byte is read into memory.
-            size = path.stat().st_size
-            if size > MAX_UPLOAD_BYTES:
-                raise UploadTooLarge(size)
-            return path.read_bytes()
+            # Size from the open handle, then a bounded read: the cap holds even
+            # if the file grows or is swapped between the stat and the read, or
+            # if a filesystem reports an inaccurate size.
+            with path.open("rb") as handle:
+                size = os.fstat(handle.fileno()).st_size
+                if size > MAX_UPLOAD_BYTES:
+                    raise UploadTooLarge(size)
+                data = handle.read(MAX_UPLOAD_BYTES + 1)
+            if len(data) > MAX_UPLOAD_BYTES:
+                raise UploadTooLarge(len(data))
+            return data
 
         ext = path.suffix.lstrip(".").lower() or "jpg"
         if ext not in _ALLOWED_EXTS:
@@ -1381,8 +1390,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 "homeassistant.allowlist_external_dirs in configuration.yaml."
             ) from err
         except UploadTooLarge as err:
+            # Round UP to one decimal so a file just over the cap never reads
+            # as "50.0 MB ... limited to 50 MB". 1024-based units, called MB
+            # as file managers do; the limit is the same number either way.
+            size_mb = math.ceil(err.size / 104857.6) / 10
             raise HomeAssistantError(
-                f"{path.name} is {err.size / (1024 * 1024):.1f} MB; uploads are limited to "
+                f"{path.name} is {size_mb:.1f} MB; uploads are limited to "
                 f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MB."
             ) from err
         except OSError as err:

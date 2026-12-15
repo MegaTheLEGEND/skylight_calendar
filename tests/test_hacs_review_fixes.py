@@ -64,7 +64,11 @@ def handler_without_read_upload(handler_src: str) -> str:
     return handler_src.replace(read_upload_segment(handler_src), "")
 
 
-_FS_CALLS = ("is_allowed_path", "is_file", "stat", "read_bytes")  # in this order, inside the job
+# Filesystem calls that must live inside the executor job. The first group must
+# appear in that order; any of the second group anywhere on the loop side is a
+# violation (a size probe or an unbounded read sneaked next to the job).
+_FS_ORDERED = ("is_allowed_path", "is_file", "open")
+_FS_FORBIDDEN_OUTSIDE = ("stat", "lstat", "getsize", "read_bytes", "fstat", "read")
 
 
 def placement_violations(handler_src: str) -> list[str]:
@@ -86,7 +90,7 @@ def placement_violations(handler_src: str) -> list[str]:
     inside = {id(n) for n in ast.walk(job)}
 
     for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute) and node.attr in _FS_CALLS and id(node) not in inside:
+        if isinstance(node, ast.Attribute) and node.attr in _FS_ORDERED + _FS_FORBIDDEN_OUTSIDE and id(node) not in inside:
             problems.append(f"{node.attr} outside the job (line {node.lineno})")
 
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
@@ -111,9 +115,13 @@ def placement_violations(handler_src: str) -> list[str]:
     if job_text is None:
         problems.append("job source unavailable")
     else:
-        order = [job_text.find(f"{name}(") for name in _FS_CALLS]
+        order = [job_text.find(f"{name}(") for name in _FS_ORDERED]
         if -1 in order or order != sorted(order):
-            problems.append(f"job must call allowlist, then is_file, then read_bytes (found {order})")
+            problems.append(f"job must call allowlist, then is_file, then open (found {order})")
+        if "read(MAX_UPLOAD_BYTES + 1)" not in job_text:
+            problems.append("the read must be bounded: read(MAX_UPLOAD_BYTES + 1)")
+        if "len(data) > MAX_UPLOAD_BYTES" not in job_text:
+            problems.append("the bytes actually read must be checked against the cap")
         if "HomeAssistantError" in job_text:
             problems.append("the job raises a Home Assistant type instead of a plain exception")
 
@@ -188,12 +196,15 @@ class UploadMediaEventLoopTests(unittest.TestCase):
         self.assertIn("/config/www", msg)
 
     def test_the_size_cap_is_checked_inside_the_job_before_the_read(self):
-        # read_bytes() must never slurp an oversized file: the size check is a
-        # stat inside the job, raising a plain exception translated outside.
+        # The job must never slurp an oversized file: the size comes from the
+        # open handle, the read is bounded at the cap, and the bytes actually
+        # read are checked again — raising a plain exception translated outside.
         self.assert_placement_pinned(self.src)
         self.assertIn("raise UploadTooLarge(", self.job)
         self.assertNotIn("UploadTooLarge", self.rest.replace("except UploadTooLarge as err:", ""))
-        self.assertLess(self.job.index("MAX_UPLOAD_BYTES"), self.job.index("path.read_bytes()"))
+        self.assertLess(self.job.index("MAX_UPLOAD_BYTES"), self.job.index("handle.read("))
+        self.assertIn("read(MAX_UPLOAD_BYTES + 1)", self.job)
+        self.assertIn("math.ceil", self.rest)  # the reported size rounds up at the boundary
         translate_at = self.rest.index("except UploadTooLarge as err:")
         self.assertIn("raise HomeAssistantError(", self.rest[translate_at : translate_at + 400])
 
@@ -208,6 +219,8 @@ class UploadMediaEventLoopTests(unittest.TestCase):
         self.assertEqual(ns["MAX_UPLOAD_BYTES"], 50 * 1024 * 1024)
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("50 MB", readme)
+        self.assertIn("uploads are limited to 50 MB.", readme)  # the troubleshooting row
+        self.assertIn("up to 50 MB", (ROOT / "custom_components/skylight/services.yaml").read_text(encoding="utf-8"))
 
     def test_the_guard_rejects_every_loop_placement_of_the_checks(self):
         # Negative fixtures: the regressions this pins — the checks on the
@@ -226,9 +239,14 @@ class UploadMediaEventLoopTests(unittest.TestCase):
             "                raise UploadPathNotAllowed(str(path))\n"
             "            if not path.is_file():\n"
             "                raise FileNotFoundError(path)\n"
-            "            if path.stat().st_size > MAX_UPLOAD_BYTES:\n"
-            "                raise UploadTooLarge(path.stat().st_size)\n"
-            "            return path.read_bytes()\n\n"
+            "            with path.open(\"rb\") as handle:\n"
+            "                size = os.fstat(handle.fileno()).st_size\n"
+            "                if size > MAX_UPLOAD_BYTES:\n"
+            "                    raise UploadTooLarge(size)\n"
+            "                data = handle.read(MAX_UPLOAD_BYTES + 1)\n"
+            "            if len(data) > MAX_UPLOAD_BYTES:\n"
+            "                raise UploadTooLarge(len(data))\n"
+            "            return data\n\n"
         )
         loop_checks = (
             "        if not hass.config.is_allowed_path(str(path)):\n"
@@ -263,17 +281,32 @@ class UploadMediaEventLoopTests(unittest.TestCase):
                 "        def _read_upload() -> bytes:\n"
                 "            if not path.is_file():\n"
                 "                raise FileNotFoundError(path)\n"
-                "            if path.stat().st_size > MAX_UPLOAD_BYTES:\n"
-                "                raise UploadTooLarge(path.stat().st_size)\n"
-                "            return path.read_bytes()\n\n"
+                "            with path.open(\"rb\") as handle:\n"
+                "                size = os.fstat(handle.fileno()).st_size\n"
+                "                if size > MAX_UPLOAD_BYTES:\n"
+                "                    raise UploadTooLarge(size)\n"
+                "                data = handle.read(MAX_UPLOAD_BYTES + 1)\n"
+                "            if len(data) > MAX_UPLOAD_BYTES:\n"
+                "                raise UploadTooLarge(len(data))\n"
+                "            return data\n\n"
             )
             + executor_try
             + tail,
             "job also called directly on the loop": head + full_job + "        _read_upload()\n" + executor_try + tail,
+            "redundant size probe on the loop": head
+            + full_job
+            + "        _sneaky = os.path.getsize(str(path))\n"
+            + executor_try
+            + tail,
+            "unbounded read in the job": head
+            + full_job.replace("data = handle.read(MAX_UPLOAD_BYTES + 1)", "data = handle.read()")
+            + executor_try
+            + tail,
             "size check on the loop after the job": head
             + full_job.replace(
-                "            if path.stat().st_size > MAX_UPLOAD_BYTES:\n"
-                "                raise UploadTooLarge(path.stat().st_size)\n",
+                "                size = os.fstat(handle.fileno()).st_size\n"
+                "                if size > MAX_UPLOAD_BYTES:\n"
+                "                    raise UploadTooLarge(size)\n",
                 "",
             )
             + "        if path.stat().st_size > MAX_UPLOAD_BYTES:\n"
@@ -297,9 +330,14 @@ class UploadMediaEventLoopTests(unittest.TestCase):
             "                raise UploadPathNotAllowed(str(path))\n"
             "            if not path.is_file():\n"
             "                raise FileNotFoundError(path)\n"
-            "            if path.stat().st_size > MAX_UPLOAD_BYTES:\n"
-            "                raise UploadTooLarge(path.stat().st_size)\n"
-            "            return path.read_bytes()\n\n"
+            "            with path.open(\"rb\") as handle:\n"
+            "                size = os.fstat(handle.fileno()).st_size\n"
+            "                if size > MAX_UPLOAD_BYTES:\n"
+            "                    raise UploadTooLarge(size)\n"
+            "                data = handle.read(MAX_UPLOAD_BYTES + 1)\n"
+            "            if len(data) > MAX_UPLOAD_BYTES:\n"
+            "                raise UploadTooLarge(len(data))\n"
+            "            return data\n\n"
             "        try:\n"
             "            file_data = await hass.async_add_executor_job(_read_upload)\n"
             "        except FileNotFoundError as err:\n"
