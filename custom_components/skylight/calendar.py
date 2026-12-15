@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from datetime import date, datetime, timedelta
-import logging
 from typing import Any
 
 from homeassistant.components.calendar import (
@@ -15,15 +15,16 @@ from homeassistant.components.calendar import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from .api import SkylightAPIError, SkylightAuthError
-from .errors import raise_write_error
 from .const import DOMAIN
 from .coordinator import SkylightCalendarCoordinator
+from .errors import raise_write_error
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,39 +44,79 @@ async def async_setup_entry(
         SkylightAggregateCalendar(coord, frame_id, frame_name),
     ]
 
-    seen: set[str] = set()
-
-    def _current_source_ids() -> list[dict]:
+    def _current_sources() -> dict[str, dict]:
+        """The frame's source calendars by id, from a list that was fetched."""
         d = coord.data or {}
-        return d.get("source_calendars", []) or []
+        return {
+            str(sc.get("id")): sc
+            for sc in d.get("source_calendars", []) or []
+            if isinstance(sc, dict) and sc.get("id") is not None
+        }
 
-    # Initial per-source entities.
-    for sc in _current_source_ids():
-        sid = sc["id"]
-        entities.append(
-            SkylightSourceCalendar(coord, frame_id, frame_name, sid, sc.get("name") or sid)
-        )
-        seen.add(sid)
+    # Initial per-source entities, tracked by source id so later polls can
+    # mark one unavailable, bring it back, or refresh its name in place.
+    per_source: dict[str, SkylightSourceCalendar] = {}
+    for sid, sc in _current_sources().items():
+        entity = SkylightSourceCalendar(coord, frame_id, frame_name, sid, sc.get("name") or sid)
+        per_source[sid] = entity
+        entities.append(entity)
 
     async_add_entities(entities)
 
+    if (coord.data or {}).get("source_calendars_ok"):
+        # Registry entries for sources that no longer exist are dropped at
+        # setup (the entity itself went unavailable on an earlier poll).
+        _remove_stale_source_entries(hass, entry, frame_id, set(per_source))
+
     @callback
     def _handle_update() -> None:
+        data = coord.data or {}
+        if not data.get("source_calendars_ok"):
+            # Only a fetched list may retire or rename an entity: a failed
+            # fetch looks like "no sources" and must change nothing.
+            return
+        current = _current_sources()
         new_entities: list[CalendarEntity] = []
-        for sc in _current_source_ids():
-            sid = sc["id"]
-            if sid in seen:
-                continue
-            new_entities.append(
-                SkylightSourceCalendar(
+        changed: list[SkylightSourceCalendar] = []
+        for sid, sc in current.items():
+            entity = per_source.get(sid)
+            if entity is None:
+                entity = SkylightSourceCalendar(
                     coord, frame_id, frame_name, sid, sc.get("name") or sid
                 )
-            )
-            seen.add(sid)
+                per_source[sid] = entity
+                new_entities.append(entity)
+            elif entity.update_source(sc):
+                changed.append(entity)
+        for sid, entity in per_source.items():
+            if sid not in current and not entity.source_missing:
+                entity.mark_source_missing()
+                changed.append(entity)
         if new_entities:
             async_add_entities(new_entities)
+        for entity in changed:
+            if entity.hass is not None:
+                entity.async_write_ha_state()
 
     entry.async_on_unload(coord.async_add_listener(_handle_update))
+
+
+def _remove_stale_source_entries(
+    hass: HomeAssistant, entry: ConfigEntry, frame_id: str, live_ids: set[str]
+) -> None:
+    """Drop registry entries of source calendars that are no longer connected.
+
+    A removed source's entity goes unavailable as soon as a poll notices; at
+    the next setup its registry entry is removed here so the entity list does
+    not collect ghosts. Safe for a source that comes back later: the
+    unique_id is stable, so HA hands it the same entity again.
+    """
+    registry = er.async_get(hass)
+    prefix = f"skylight_{frame_id}_calendar_source_"
+    for reg_entry in er.async_entries_for_config_entry(registry, entry.entry_id):
+        uid = reg_entry.unique_id or ""
+        if uid.startswith(prefix) and uid[len(prefix):] not in live_ids:
+            registry.async_remove(reg_entry.entity_id)
 
 
 def _parse_wire_datetime(value: str) -> date | datetime:
@@ -411,6 +452,34 @@ class SkylightSourceCalendar(_SkylightCalendarBase):
         self._source_id = str(source_id)
         self._attr_name = source_name
         self._attr_unique_id = f"skylight_{frame_id}_calendar_source_{source_id}"
+        self._source_missing = False
+
+    @property
+    def source_missing(self) -> bool:
+        """The frame no longer lists this source calendar."""
+        return self._source_missing
+
+    @property
+    def available(self) -> bool:
+        # Unavailable, not removed, from the poll that notices: automations
+        # and history keep their entity, and a returning source simply comes
+        # back. The registry entry is dropped at the next setup.
+        return super().available and not self._source_missing
+
+    def update_source(self, source: Mapping[str, Any]) -> bool:
+        """The source is still there: bring the entity back, refresh its label.
+
+        Returns whether the entity's state needs rewriting.
+        """
+        was_missing = self._source_missing
+        self._source_missing = False
+        name = source.get("name") or self._source_id
+        renamed = name != self._attr_name
+        self._attr_name = name
+        return was_missing or renamed
+
+    def mark_source_missing(self) -> None:
+        self._source_missing = True
 
     @property
     def supported_features(self) -> CalendarEntityFeature:

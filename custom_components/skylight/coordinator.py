@@ -175,8 +175,12 @@ class SkylightCalendarCoordinator(DataUpdateCoordinator):
         self._window = (today - timedelta(days=14), today + timedelta(days=60))
         self._prune_extra_windows()
 
-        # Best-effort source_calendars fetch (used to split into per-calendar entities).
+        # Best-effort source_calendars fetch (used to split into per-calendar
+        # entities). The flag says whether the list is real: on a failed fetch
+        # it is empty, and the entity lifecycle must not read that as "every
+        # source was removed".
         source_calendars: list[dict] = []
+        source_calendars_ok = False
         try:
             sc_resp = await self.api.get_source_calendars(self.frame_id)
             # `included` carries the calendar_account records holding the real
@@ -210,8 +214,14 @@ class SkylightCalendarCoordinator(DataUpdateCoordinator):
                 )
         except (SkylightAuthError, SkylightAPIError) as err:
             _LOGGER.debug("source_calendars fetch failed: %s", err)
+        else:
+            source_calendars_ok = True
 
-        return {"events": events, "source_calendars": source_calendars}
+        return {
+            "events": events,
+            "source_calendars": source_calendars,
+            "source_calendars_ok": source_calendars_ok,
+        }
 
 
 class SkylightListsCoordinator(DataUpdateCoordinator):
