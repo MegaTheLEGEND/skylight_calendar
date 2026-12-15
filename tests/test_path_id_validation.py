@@ -1,8 +1,8 @@
 """Record ids are validated before they become URL path segments.
 
 yarl resolves ``..`` when a URL is built from a string, so an id like
-``../lists/42`` interpolated into ``/api/frames/{fid}/messages/{id}`` turned a
-delete on one message into ``DELETE /api/frames/{fid}/lists/42`` — and enough
+``../chores/1`` interpolated into ``/api/frames/{fid}/lists/{id}`` turned a
+delete on one list into ``DELETE /api/frames/{fid}/chores/1`` — and enough
 ``../`` reached another frame. Two runtime layers now refuse that:
 
 * ``api._id`` — every id at a call site; letters, digits, ``-`` and ``_`` only,
@@ -53,19 +53,24 @@ def load_api():
     return sys.modules[f"{name}.api"]
 
 
-def load_schemas(names):
-    """Real voluptuous schemas from __init__.py, with ``cv`` stubbed.
+def _cv_string(value):
+    """Close stand-in for Home Assistant's ``cv.string``: None is invalid,
+    anything else is coerced with ``str``."""
+    if value is None:
+        raise vol.Invalid("string value is None")
+    return str(value)
 
-    ``cv.string`` is stubbed as ``str``: it does not reproduce Home Assistant's
-    refusal of ``None``, so None handling is not asserted through this stub.
-    """
+
+def load_schemas(names):
+    """Real voluptuous schemas from __init__.py, with ``cv.string`` stood in
+    for by ``_cv_string`` above."""
     tree = ast.parse((PKG / "__init__.py").read_text(encoding="utf-8"))
     wanted = {"_FRAME_ID_FIELD", "_ID", *names}
     nodes = [n for n in tree.body if isinstance(n, ast.Assign)
              and any(isinstance(t, ast.Name) and t.id in wanted for t in n.targets)]
     found = {t.id for n in nodes for t in n.targets if isinstance(t, ast.Name)}
     assert found == wanted, f"missing from __init__.py: {sorted(wanted - found)}"
-    scope = {"vol": vol, "cv": types.SimpleNamespace(string=str)}
+    scope = {"vol": vol, "cv": types.SimpleNamespace(string=_cv_string)}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(PKG / "__init__.py"), "exec"), scope)
     return scope
 
@@ -73,11 +78,12 @@ def load_schemas(names):
 def path_guard_offenders(source: str) -> list[str]:
     """Static check of how a module builds ``/api/`` paths.
 
-    Flags: an f-string holding ``/api/`` that interpolates an id-looking value
-    (anything whose text contains ``_id``) not wrapped in ``_id(...)``; and
-    any ``/api/`` literal built with ``+``, ``%`` or ``.format`` — api.py uses
-    none of these, so they are refused outright. It cannot see an id renamed
-    through an alias; ``_request_once`` is what covers that.
+    Flags: an f-string holding ``/api`` that interpolates an id-looking value
+    (anything whose text contains ``_id``) not wrapped in ``_id(...)``; an
+    ``/api`` literal built with ``+``, ``+=``, ``%``, ``str.join`` or
+    ``.format`` — api.py uses none of these, so they are refused outright. It
+    cannot see an id renamed through an alias, or a template reached through a
+    variable; ``_request_once`` is what covers those.
     """
     tree = ast.parse(source)
     offenders = []
@@ -98,6 +104,11 @@ def path_guard_offenders(source: str) -> list[str]:
             for side in (node.left, node.right):
                 if isinstance(side, ast.Constant) and isinstance(side.value, str) and "/api" in side.value:
                     offenders.append(f"line {node.lineno}: {type(node.op).__name__} on an /api literal")
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "join"
+                and node.args and isinstance(node.args[0], (ast.List, ast.Tuple))):
+            for elt in node.args[0].elts:
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str) and "/api" in elt.value:
+                    offenders.append(f"line {node.lineno}: str.join on an /api literal")
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format"
                 and isinstance(node.func.value, ast.Constant)
                 and isinstance(node.func.value.value, str) and "/api" in node.func.value.value):
@@ -150,19 +161,27 @@ class PathGuardTests(unittest.TestCase):
             "bare": 'p = f"/api/frames/{frame_id}/lists"',
             "attribute": 'p = f"/api/frames/{self._frame_id}/lists"',
             "concat": 'p = "/api/frames/" + frame_id + "/lists"',
+            "augassign": 'p = "x"\np += "/api/frames/" + frame_id',
             "format": 'p = "/api/frames/{}/lists".format(frame_id)',
             "percent": 'p = "/api/frames/%s/lists" % frame_id',
+            "join": 'p = "".join(["/api/frames/", frame_id, "/lists"])',
             "split_constant": 'p = "/api" + f"/frames/{frame_id}/lists"',
         }
         for label, snippet in caught.items():
             with self.subTest(mutant=label):
                 self.assertTrue(path_guard_offenders(snippet), f"guard passed mutant {label}")
 
-    def test_the_guard_is_honest_about_aliases(self):
-        # An id renamed before interpolation is invisible to a static check;
-        # the runtime boundary (test_api_http) is what refuses it.
-        alias = 'lid = list_id\np = f"/api/frames/{_id(frame_id)}/lists/{lid}"\n'
-        self.assertEqual(path_guard_offenders(alias), [])
+    def test_the_guard_is_honest_about_what_it_cannot_see(self):
+        # An id renamed through an alias, or a template reached through a
+        # variable, is invisible to a static check; the runtime boundary
+        # (test_api_http) is what refuses those.
+        blind = {
+            "alias": 'lid = list_id\np = f"/api/frames/{_id(frame_id)}/lists/{lid}"\n',
+            "template_var": 't = "/api/frames/%s/lists"\np = t % frame_id\n',
+        }
+        for label, snippet in blind.items():
+            with self.subTest(mutant=label):
+                self.assertEqual(path_guard_offenders(snippet), [])
 
     def test_well_built_paths_pass_the_guard(self):
         good = (

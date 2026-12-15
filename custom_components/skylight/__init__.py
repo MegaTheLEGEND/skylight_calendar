@@ -249,9 +249,11 @@ _ALLOWED_EXTS = {
 # one frame is configured.
 _FRAME_ID_FIELD = {vol.Optional("frame_id"): vol.All(str, vol.Length(min=1))}
 # Record ids that end up in a request path: opaque tokens of letters, digits,
-# "-" and "_" (frame ids, message ids, the digit-dash chore occurrence ids).
-# Anything else — "../x", "a/b", "a?b" — is refused here with a validation
-# error; api._id refuses it again at the client boundary.
+# "-" and "_" — Skylight's numeric ids, and the digit-dash chore occurrence
+# ids such as 12345-2026-11-11-1400. Anything else — "../x", "a/b", "a?b" —
+# is refused here with a validation error; api._id refuses it again at the
+# client boundary. (frame_id is an entry selector, resolved by _resolve_entry,
+# not one of these.)
 _ID = vol.All(cv.string, vol.Match(r"[A-Za-z0-9_-]+\Z"))
 _SUMMARY = vol.All(str, vol.Length(min=1))
 _POINTS = vol.All(vol.Coerce(int), vol.Range(min=0))
