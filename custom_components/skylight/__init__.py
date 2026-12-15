@@ -15,7 +15,7 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant.auth.permissions.const import POLICY_CONTROL
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryNotReady
 from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, Unauthorized, UnknownUser
 from homeassistant.helpers import config_validation as cv, device_registry as dr, entity_registry as er
@@ -131,16 +131,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await lists_coord.async_config_entry_first_refresh()
     await sensor_coord.async_config_entry_first_refresh()
     await frame_coord.async_config_entry_first_refresh()
-    # Photos are optional — don't fail entry setup if the feed 500s.
-    try:
-        await photos_coord.async_config_entry_first_refresh()
-    except Exception:  # noqa: BLE001
-        _LOGGER.debug("Initial photos refresh failed — continuing without photos")
-    # Buddies are optional too; their entities appear on a later refresh.
-    try:
-        await buddy_coord.async_config_entry_first_refresh()
-    except Exception:  # noqa: BLE001
-        _LOGGER.debug("Initial Buddy refresh failed — continuing without Buddies")
+    # Photos and Buddies are optional: a "not ready" first refresh must not
+    # take the whole entry down. Auth failures are NOT optional — they have
+    # to reach the user as a re-auth prompt (the old blanket except swallowed
+    # them and left the entry running on a dead token).
+    await _optional_first_refresh(photos_coord, "photos")
+    await _optional_first_refresh(buddy_coord, "Buddy")
 
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
         "api": api,
@@ -199,6 +195,31 @@ def _tokens_only_changed(
     return without_tokens(old_data) == without_tokens(new_data) and dict(old_options) == dict(
         new_options
     )
+
+
+async def _optional_first_refresh(coordinator: Any, what: str) -> None:
+    """First refresh of an optional platform's coordinator.
+
+    Only ``ConfigEntryNotReady`` is tolerated — Home Assistant's "try again
+    later" for a coordinator whose first fetch failed — and it is logged at
+    WARNING with the reason, not hidden at DEBUG. (For the photos feed a 5xx,
+    a timeout or a non-JSON body never gets here: that coordinator returns an
+    empty list instead. For Buddies an API error becomes UpdateFailed →
+    NotReady, which is what this tolerates.) ``ConfigEntryAuthFailed`` and
+    anything unexpected propagate: an auth failure has to become a re-auth
+    prompt, and a bug should fail setup loudly rather than leave a half-alive
+    entry.
+    """
+    try:
+        await coordinator.async_config_entry_first_refresh()
+    except ConfigEntryNotReady as err:
+        # HA raises a message-less NotReady with the real error chained as
+        # __cause__; name that rather than a generic translation string.
+        _LOGGER.warning(
+            "Initial %s refresh failed — continuing without it for now: %s",
+            what,
+            err.__cause__ or err,
+        )
 
 
 async def _async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
