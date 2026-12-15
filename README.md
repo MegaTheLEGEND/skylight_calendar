@@ -624,6 +624,7 @@ data:
 | `... is not under a path Home Assistant is allowed to read` | The photo is outside an allowed folder. Move it to `/config/www` or your media folder, or allow its folder as shown in [Uploading photos and videos](#uploading-photos-and-videos). |
 | `... uploads are limited to 50 MB.` | The file is too big for Home Assistant to read into memory. Trim or compress it, or send a shorter clip. |
 | `... → 200 with a non-JSON body`, `... non-JSON response`, `... unexpected response shape`, `... → 200 but malformed ...; cannot upload` | Skylight's API answered with a web page or an unexpected document instead of data — maintenance, a captive portal or a WAF page. Try again later; if it persists, check the host's network and DNS. |
+| `Initial photos refresh failed — continuing without it for now` (or `Initial Buddy refresh failed ...`) | The photo feed or the Buddy list didn't answer during setup; the rest of the integration came up and the missing entities appear on the next poll. If the warning repeats, the reason after the colon says why. |
 | Ticking a timed repeating chore fails with `422` | Update to the latest version ([#18](https://github.com/MegaTheLEGEND/skylight_calendar/issues/18)). |
 
 For more detail, turn on debug logging, reproduce the problem, then look in **Settings → System → Logs**. Either select **Enable debug logging** on the Skylight integration's page, or add this to `configuration.yaml` and restart:
