@@ -148,6 +148,48 @@ class ApiHttpTests(unittest.IsolatedAsyncioTestCase):
         await self.api.delete_chore("f1", self.split(f"{TIMED}-2026-11-11-1400").series)
         self.assertEqual(self.log[0][:2], ("DELETE", f"/api/frames/f1/chores/{TIMED}"))
 
+    async def test_a_traversal_id_never_becomes_a_request(self):
+        # yarl resolves ".." in a path, so "../chores/1" as a list id used to
+        # turn DELETE …/lists/../chores/1 into a delete on the chore route.
+        for bad in ("../chores/1", "../../../frames/other/calendar_events/1", "..", "1?x=1"):
+            with self.subTest(id=bad), self.assertRaises(self.mod.SkylightAPIError) as ctx:
+                await self.api.delete_list("f1", bad)
+            self.assertIn("not an identifier", str(ctx.exception))
+        self.assertEqual(self.log, [])
+
+    async def test_a_traversal_event_id_never_becomes_a_request(self):
+        with self.assertRaises(self.mod.SkylightAPIError):
+            await self.api.delete_calendar_event("f1", "../../../frames/other/calendar_events/1")
+        self.assertEqual(self.log, [])
+
+    async def test_the_request_boundary_refuses_any_unsafe_path(self):
+        # The check that cannot be bypassed by how a caller assembled the
+        # string: whatever reaches _request must be /api/ + id-safe segments.
+        for bad in ("/api/frames/f1/lists/../chores/1", "/api/frames/f1/lists?x=1",
+                    "/api/frames/f1/lists#f", "/api/frames/f1//lists", "/api/frames/f1/lists/",
+                    "/api/frames/../../other", "/auth/session", "/api/frames/f1/lists/a.b"):
+            with self.subTest(path=bad), self.assertRaises(self.mod.SkylightAPIError) as ctx:
+                await self.api._request("DELETE", bad)
+            self.assertIn("id-safe segments", str(ctx.exception))
+        self.assertEqual(self.log, [])
+
+    async def test_an_id_smuggled_in_through_an_alias_is_still_refused(self):
+        # The static guard cannot see aliases; the boundary can. This is the
+        # reviewer's end-to-end mutant: the alias hides an id from the AST
+        # check, and the request must still never leave.
+        lid = "../chores/1"
+        path = f"/api/frames/{self.mod._id('f1')}/lists/{lid}"
+        with self.assertRaises(self.mod.SkylightAPIError):
+            await self.api._request("DELETE", path)
+        self.assertEqual(self.log, [])
+
+    async def test_every_real_path_shape_passes_the_boundary(self):
+        # The check must not reject any legitimate path the client builds.
+        for good in ("/api/frames/f1", "/api/frames/f1/devices", "/api/frames/f1/chores/create_multiple",
+                     "/api/frames/f1/meals/recipes/12345-2026-11-11-1400/add_to_grocery_list"):
+            with self.subTest(path=good):
+                self.assertIsNotNone(self.mod._PATH_RE.fullmatch(good))
+
 
 if __name__ == "__main__":
     unittest.main()

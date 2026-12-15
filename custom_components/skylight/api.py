@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 import json as _json
 import logging
+import re as _re
 from typing import Any
 
 import aiohttp
@@ -154,6 +155,37 @@ def auth_error_message(action: str) -> str:
     )
 
 
+_ID_RE = _re.compile(r"[A-Za-z0-9_-]+")
+# The finished path, checked at the one place every request goes through:
+# /api/ followed only by segments an id could legally be. Whatever way a
+# caller assembled the string — f-string, alias, concatenation, .format —
+# nothing outside this shape ever becomes a URL.
+_PATH_RE = _re.compile(r"/api(?:/[A-Za-z0-9_-]+)+")
+
+
+def _id(value: Any) -> str:
+    """A record id as one URL path segment, or a refusal before any request.
+
+    Ids are opaque tokens of letters, digits, ``-`` and ``_``. Nothing else is
+    allowed here because the path is built as a string and yarl resolves
+    ``..`` in it: an id of ``../lists/42`` interpolated into
+    ``/frames/{fid}/messages/{id}`` would send ``DELETE …/lists/42``, and
+    enough ``../`` reaches another frame. Wrapping every id at the call site
+    names the offending value in the error; ``_request_once`` separately
+    refuses any finished path that is not made of such segments, so a path
+    assembled some other way cannot escape either. A structural test
+    (tests/test_path_id_validation.py) catches the obvious forgets.
+    """
+    if value is None or isinstance(value, bool):
+        raise SkylightAPIError(f"refusing to use {value!r} as a record id")
+    text = str(value)
+    if not _ID_RE.fullmatch(text):
+        raise SkylightAPIError(
+            f"refusing to build a request path with id {text!r}: not an identifier"
+        )
+    return text
+
+
 def _compact(**fields: Any) -> dict:
     """Drop ``None`` fields — used where the API rejects explicit nulls."""
     return {k: v for k, v in fields.items() if v is not None}
@@ -247,6 +279,11 @@ class SkylightAPI:
         cacheable: bool = False,
         _retry: bool = True,
     ) -> Any:
+        if not _PATH_RE.fullmatch(path):
+            raise SkylightAPIError(
+                f"refusing to build a request to {path!r}: not a /api/ path "
+                "made of id-safe segments"
+            )
         url = URL(f"{BASE_URL}{path}")
         headers = {
             "Accept": "application/json",
@@ -423,7 +460,7 @@ class SkylightAPI:
         return out
 
     async def get_frame(self, frame_id: str) -> dict:
-        return await self._request("GET", f"/api/frames/{frame_id}", cacheable=True)
+        return await self._request("GET", f"/api/frames/{_id(frame_id)}", cacheable=True)
 
     async def get_devices(self, frame_id: str) -> list[dict]:
         """List devices attached to a frame.
@@ -435,7 +472,7 @@ class SkylightAPI:
         {id, attributes}.
         """
         resp = await self._request(
-            "GET", f"/api/frames/{frame_id}/devices", cacheable=True
+            "GET", f"/api/frames/{_id(frame_id)}/devices", cacheable=True
         )
         return [
             {"id": str(d.get("id")), "attributes": d.get("attributes", {}) or {}}
@@ -454,7 +491,7 @@ class SkylightAPI:
         """
         return await self._request(
             "PATCH",
-            f"/api/frames/{frame_id}/devices/{device_id}",
+            f"/api/frames/{_id(frame_id)}/devices/{_id(device_id)}",
             json_body=attributes,
         )
 
@@ -464,7 +501,7 @@ class SkylightAPI:
         Only the collection route exists — ``GET .../alarms/{id}`` is a 404.
         """
         resp = await self._request(
-            "GET", f"/api/frames/{frame_id}/devices/{device_id}/alarms"
+            "GET", f"/api/frames/{_id(frame_id)}/devices/{_id(device_id)}/alarms"
         )
         return [
             {"id": str(a.get("id")), "attributes": a.get("attributes", {}) or {}}
@@ -481,7 +518,7 @@ class SkylightAPI:
         """
         return await self._request(
             "PATCH",
-            f"/api/frames/{frame_id}/devices/{device_id}/alarms/{alarm_id}",
+            f"/api/frames/{_id(frame_id)}/devices/{_id(device_id)}/alarms/{_id(alarm_id)}",
             json_body=attributes,
         )
 
@@ -490,7 +527,7 @@ class SkylightAPI:
     ) -> dict:
         return await self._request(
             "GET",
-            f"/api/frames/{frame_id}/calendar_events",
+            f"/api/frames/{_id(frame_id)}/calendar_events",
             params={"date_min": date_min, "date_max": date_max, "timezone": timezone},
         )
 
@@ -534,7 +571,7 @@ class SkylightAPI:
             ),
         }
         return await self._request(
-            "POST", f"/api/frames/{frame_id}/calendar_events", json_body=body
+            "POST", f"/api/frames/{_id(frame_id)}/calendar_events", json_body=body
         )
 
     async def update_calendar_event(
@@ -548,30 +585,30 @@ class SkylightAPI:
         """
         return await self._request(
             "PUT",
-            f"/api/frames/{frame_id}/calendar_events/{event_id}",
+            f"/api/frames/{_id(frame_id)}/calendar_events/{_id(event_id)}",
             json_body=attributes,
         )
 
     async def delete_calendar_event(self, frame_id: str, event_id: str) -> None:
         await self._request(
-            "DELETE", f"/api/frames/{frame_id}/calendar_events/{event_id}"
+            "DELETE", f"/api/frames/{_id(frame_id)}/calendar_events/{_id(event_id)}"
         )
 
     async def get_source_calendars(self, frame_id: str) -> dict:
         return await self._request(
-            "GET", f"/api/frames/{frame_id}/source_calendars", cacheable=True
+            "GET", f"/api/frames/{_id(frame_id)}/source_calendars", cacheable=True
         )
 
     async def get_categories(self, frame_id: str, include_profiles: bool = True) -> dict:
         return await self._request(
             "GET",
-            f"/api/frames/{frame_id}/categories",
+            f"/api/frames/{_id(frame_id)}/categories",
             params={"include_profiles": "true" if include_profiles else None},
             cacheable=True,
         )
 
     async def get_lists(self, frame_id: str) -> dict:
-        return await self._request("GET", f"/api/frames/{frame_id}/lists")
+        return await self._request("GET", f"/api/frames/{_id(frame_id)}/lists")
 
     async def create_list(
         self, frame_id: str, label: str, kind: str = "to_do", color: str | None = None
@@ -579,31 +616,31 @@ class SkylightAPI:
         """Create a list (JSON:API POST). ``kind`` is ``shopping`` or ``to_do``."""
         doc = _jsonapi_doc("list", {"label": label, "kind": kind, "color": color})
         return await self._request(
-            "POST", f"/api/frames/{frame_id}/lists", json_body=doc
+            "POST", f"/api/frames/{_id(frame_id)}/lists", json_body=doc
         )
 
     async def update_list(self, frame_id: str, list_id: str, attributes: dict) -> dict:
         """Partial update of a list (JSON:API PUT) — ``label``, ``kind``, ``color``."""
         return await self._request(
             "PUT",
-            f"/api/frames/{frame_id}/lists/{list_id}",
+            f"/api/frames/{_id(frame_id)}/lists/{_id(list_id)}",
             json_body=_jsonapi_doc("list", attributes),
         )
 
     async def delete_list(self, frame_id: str, list_id: str) -> None:
-        await self._request("DELETE", f"/api/frames/{frame_id}/lists/{list_id}")
+        await self._request("DELETE", f"/api/frames/{_id(frame_id)}/lists/{_id(list_id)}")
 
     async def get_list_items(self, frame_id: str, list_id: str) -> dict:
         return await self._request(
             "GET",
-            f"/api/frames/{frame_id}/lists/{list_id}",
+            f"/api/frames/{_id(frame_id)}/lists/{_id(list_id)}",
             params={"include": "list_items"},
         )
 
     async def add_list_item(self, frame_id: str, list_id: str, label: str) -> dict:
         return await self._request(
             "POST",
-            f"/api/frames/{frame_id}/lists/{list_id}/list_items",
+            f"/api/frames/{_id(frame_id)}/lists/{_id(list_id)}/list_items",
             json_body={"label": label},
         )
 
@@ -612,13 +649,13 @@ class SkylightAPI:
     ) -> dict:
         return await self._request(
             "PUT",
-            f"/api/frames/{frame_id}/lists/{list_id}/list_items/{item_id}",
+            f"/api/frames/{_id(frame_id)}/lists/{_id(list_id)}/list_items/{_id(item_id)}",
             json_body=attrs,
         )
 
     async def delete_list_item(self, frame_id: str, list_id: str, item_id: str) -> None:
         await self._request(
-            "DELETE", f"/api/frames/{frame_id}/lists/{list_id}/list_items/{item_id}"
+            "DELETE", f"/api/frames/{_id(frame_id)}/lists/{_id(list_id)}/list_items/{_id(item_id)}"
         )
 
     async def get_chores(
@@ -637,7 +674,7 @@ class SkylightAPI:
         """
         return await self._request(
             "GET",
-            f"/api/frames/{frame_id}/chores",
+            f"/api/frames/{_id(frame_id)}/chores",
             params={
                 "after": after,
                 "before": before,
@@ -690,7 +727,7 @@ class SkylightAPI:
             "category_ids": [str(c) for c in category_ids],
         }
         return await self._request(
-            "POST", f"/api/frames/{frame_id}/chores/create_multiple", json_body=body
+            "POST", f"/api/frames/{_id(frame_id)}/chores/create_multiple", json_body=body
         )
 
     async def update_chore(
@@ -710,7 +747,7 @@ class SkylightAPI:
         """
         return await self._request(
             "PUT",
-            f"/api/frames/{frame_id}/chores/{chore_id}",
+            f"/api/frames/{_id(frame_id)}/chores/{_id(chore_id)}",
             json_body=dict(attributes),
         )
 
@@ -756,7 +793,7 @@ class SkylightAPI:
         """
         return await self._request(
             "PUT",
-            f"/api/frames/{frame_id}/chores/{chore_id}/completions",
+            f"/api/frames/{_id(frame_id)}/chores/{_id(chore_id)}/completions",
             json_body=_compact(
                 status=CHORE_STATUS_COMPLETE,
                 instance_date=instance_date,
@@ -789,7 +826,7 @@ class SkylightAPI:
         """
         return await self._request(
             "PUT",
-            f"/api/frames/{frame_id}/chores/{chore_id}/completions",
+            f"/api/frames/{_id(frame_id)}/chores/{_id(chore_id)}/completions",
             json_body=_compact(
                 status=CHORE_STATUS_PENDING,
                 instance_date=instance_date,
@@ -798,12 +835,12 @@ class SkylightAPI:
         )
 
     async def delete_chore(self, frame_id: str, chore_id: str) -> None:
-        await self._request("DELETE", f"/api/frames/{frame_id}/chores/{chore_id}")
+        await self._request("DELETE", f"/api/frames/{_id(frame_id)}/chores/{_id(chore_id)}")
 
     async def get_meals(self, frame_id: str, date_min: str, date_max: str) -> dict:
         return await self._request(
             "GET",
-            f"/api/frames/{frame_id}/meals/sittings",
+            f"/api/frames/{_id(frame_id)}/meals/sittings",
             params={
                 "date_min": date_min,
                 "date_max": date_max,
@@ -813,7 +850,7 @@ class SkylightAPI:
 
     async def get_meal_categories(self, frame_id: str) -> dict:
         """Meal slots for the frame (Breakfast, Lunch, Dinner, Snack)."""
-        return await self._request("GET", f"/api/frames/{frame_id}/meals/categories")
+        return await self._request("GET", f"/api/frames/{_id(frame_id)}/meals/categories")
 
     async def create_meal_sitting(
         self,
@@ -832,11 +869,11 @@ class SkylightAPI:
             **_compact(meal_recipe_id=recipe_id),
         }
         return await self._request(
-            "POST", f"/api/frames/{frame_id}/meals/sittings", json_body=body
+            "POST", f"/api/frames/{_id(frame_id)}/meals/sittings", json_body=body
         )
 
     async def get_reward_points(self, frame_id: str) -> dict:
-        return await self._request("GET", f"/api/frames/{frame_id}/reward_points")
+        return await self._request("GET", f"/api/frames/{_id(frame_id)}/reward_points")
 
     async def get_rewards(
         self,
@@ -853,7 +890,7 @@ class SkylightAPI:
         """
         return await self._request(
             "GET",
-            f"/api/frames/{frame_id}/rewards",
+            f"/api/frames/{_id(frame_id)}/rewards",
             params={
                 "redeemed_at_min": redeemed_at_min,
                 "redeemed_at_max": redeemed_at_max,
@@ -893,7 +930,7 @@ class SkylightAPI:
             "category_ids": [str(c) for c in category_ids or []],
         }
         return await self._request(
-            "POST", f"/api/frames/{frame_id}/rewards", json_body=body
+            "POST", f"/api/frames/{_id(frame_id)}/rewards", json_body=body
         )
 
     async def update_reward(
@@ -913,11 +950,11 @@ class SkylightAPI:
         if category_ids is not None:
             body["category_ids"] = [str(c) for c in category_ids]
         return await self._request(
-            "PATCH", f"/api/frames/{frame_id}/rewards/{reward_id}", json_body=body
+            "PATCH", f"/api/frames/{_id(frame_id)}/rewards/{_id(reward_id)}", json_body=body
         )
 
     async def delete_reward(self, frame_id: str, reward_id: str) -> None:
-        await self._request("DELETE", f"/api/frames/{frame_id}/rewards/{reward_id}")
+        await self._request("DELETE", f"/api/frames/{_id(frame_id)}/rewards/{_id(reward_id)}")
 
     async def redeem_reward(
         self, frame_id: str, reward_id: str, category_id: str | None = None
@@ -925,7 +962,7 @@ class SkylightAPI:
         """Spend points on a reward. ``category_id`` is the redeeming member."""
         return await self._request(
             "POST",
-            f"/api/frames/{frame_id}/rewards/{reward_id}/redeem",
+            f"/api/frames/{_id(frame_id)}/rewards/{_id(reward_id)}/redeem",
             json_body=_compact(category_id=category_id),
         )
 
@@ -933,7 +970,7 @@ class SkylightAPI:
         """Cancel a redemption and refund the points."""
         return await self._request(
             "POST",
-            f"/api/frames/{frame_id}/rewards/{reward_id}/unredeem",
+            f"/api/frames/{_id(frame_id)}/rewards/{_id(reward_id)}/unredeem",
             json_body={},
         )
 
@@ -943,7 +980,7 @@ class SkylightAPI:
         Returns a flat list of task_box_item records — the pool the frame
         pulls from when adding an ad-hoc chore from its touchscreen.
         """
-        return await self._request("GET", f"/api/frames/{frame_id}/task_box/items")
+        return await self._request("GET", f"/api/frames/{_id(frame_id)}/task_box/items")
 
     async def create_task_box_item(
         self,
@@ -968,19 +1005,19 @@ class SkylightAPI:
             },
         )
         return await self._request(
-            "POST", f"/api/frames/{frame_id}/task_box/items", json_body=doc
+            "POST", f"/api/frames/{_id(frame_id)}/task_box/items", json_body=doc
         )
 
     async def get_recipes(self, frame_id: str, include: str = "meal_category") -> dict:
         return await self._request(
             "GET",
-            f"/api/frames/{frame_id}/meals/recipes",
+            f"/api/frames/{_id(frame_id)}/meals/recipes",
             params={"include": include},
         )
 
     async def get_recipe(self, frame_id: str, recipe_id: str) -> dict:
         return await self._request(
-            "GET", f"/api/frames/{frame_id}/meals/recipes/{recipe_id}"
+            "GET", f"/api/frames/{_id(frame_id)}/meals/recipes/{_id(recipe_id)}"
         )
 
     async def create_recipe(
@@ -998,7 +1035,7 @@ class SkylightAPI:
             **_compact(meal_category_id=meal_category_id),
         }
         return await self._request(
-            "POST", f"/api/frames/{frame_id}/meals/recipes", json_body=body
+            "POST", f"/api/frames/{_id(frame_id)}/meals/recipes", json_body=body
         )
 
     async def update_recipe(
@@ -1008,26 +1045,26 @@ class SkylightAPI:
         ``description``, ``meal_category_id``."""
         return await self._request(
             "PATCH",
-            f"/api/frames/{frame_id}/meals/recipes/{recipe_id}",
+            f"/api/frames/{_id(frame_id)}/meals/recipes/{_id(recipe_id)}",
             json_body=attributes,
         )
 
     async def delete_recipe(self, frame_id: str, recipe_id: str) -> None:
         await self._request(
-            "DELETE", f"/api/frames/{frame_id}/meals/recipes/{recipe_id}"
+            "DELETE", f"/api/frames/{_id(frame_id)}/meals/recipes/{_id(recipe_id)}"
         )
 
     async def add_recipe_to_grocery_list(self, frame_id: str, recipe_id: str) -> dict:
         """Push a recipe's ingredients onto the frame's default grocery list."""
         return await self._request(
             "POST",
-            f"/api/frames/{frame_id}/meals/recipes/{recipe_id}/add_to_grocery_list",
+            f"/api/frames/{_id(frame_id)}/meals/recipes/{_id(recipe_id)}/add_to_grocery_list",
             json_body={},
         )
 
     async def get_albums(self, frame_id: str) -> dict:
         """Photo albums configured on the frame."""
-        return await self._request("GET", f"/api/frames/{frame_id}/albums")
+        return await self._request("GET", f"/api/frames/{_id(frame_id)}/albums")
 
     async def get_avatars(self) -> dict:
         """Account-wide avatar options (used on family member profiles)."""
@@ -1122,7 +1159,7 @@ class SkylightAPI:
         """Photo/message feed."""
         return await self._request(
             "GET",
-            f"/api/frames/{frame_id}/messages",
+            f"/api/frames/{_id(frame_id)}/messages",
             params={"page_token": page_token},
         )
 
