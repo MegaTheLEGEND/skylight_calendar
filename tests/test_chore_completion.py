@@ -9,17 +9,18 @@ from __future__ import annotations
 
 import ast
 import re
-from datetime import date, timedelta
+import unittest
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace as NS
 from unittest.mock import AsyncMock
-import unittest
 
 import voluptuous as vol
 import yaml
-
 from test_service_authorization import (
-    HomeAssistantError, SkylightAPIError, Rig, load_exact_nodes,
+    HomeAssistantError,
+    SkylightAPIError,
+    load_exact_nodes,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,7 +43,7 @@ def local_date(value):
 
 def load_schema(name, helpers):
     scope = load_exact_nodes()
-    scope.update(CHORE_COMPLETE_STATUSES=frozenset({"complete", "completed"}), _plus_status=__import__("test_api_http").load_api_module()._plus_status, vol=vol, cv=NS(string=string, date=local_date,
+    scope.update(CHORE_COMPLETE_STATUSES=frozenset({"complete", "completed"}), _frame_plus=__import__("test_api_http").load_api_module()._frame_plus, vol=vol, cv=NS(string=string, date=local_date,
         boolean=bool, ensure_list=lambda v: v if isinstance(v, list) else [v]))
     tree = ast.parse((ROOT / "custom_components/skylight/__init__.py").read_text(encoding="utf-8"))
     nodes = []
@@ -63,7 +64,7 @@ def api_client():
     tree = ast.parse((ROOT / "custom_components/skylight/api.py").read_text(encoding="utf-8"))
     nodes = [n for n in tree.body if (
         isinstance(n, ast.ClassDef) and n.name in {"SkylightAPI", "SkylightAPIError"}
-    ) or (isinstance(n, ast.FunctionDef) and n.name in {"_compact", "_id", "_plus_status"})
+    ) or (isinstance(n, ast.FunctionDef) and n.name in {"_compact", "_id", "_attrs", "_frame_plus", "_data_rows"})
         or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in {"_ID_RE", "_PATH_RE"} for t in n.targets))]
     future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
     module = ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[]))
@@ -153,10 +154,21 @@ class CompletionTests(unittest.IsolatedAsyncioTestCase):
                 await self.scope["_complete_chore"](api, "111", self.schema({"chore_id": "12345", "category_id": "67890"}))
             api.complete_chore.assert_not_awaited()
 
-    async def test_own_assigned_chore_accepted(self):
+    async def test_own_assigned_chore_accepted_without_category_id(self):
+        # Live 2026-12-15: Skylight answers 422 {"errors":{"category_id":["must be blank"]}}
+        # for a chore that already has an assignee — the member is the chore's own.
         api = self.api(up_for_grabs=False, category_id="67890")
         await self.scope["_complete_chore"](api, "111", self.schema({"chore_id": "12345", "category_id": "67890"}))
-        api.complete_chore.assert_awaited_once()
+        api.complete_chore.assert_awaited_once_with(
+            "111", "12345", "2025-01-01", None, instance_time=None, category_id=None
+        )
+
+    async def test_up_for_grabs_completion_names_its_recipient(self):
+        api = self.api(up_for_grabs=True)
+        await self.scope["_complete_chore"](api, "111", self.schema({"chore_id": "12345", "assignee": "Alex"}))
+        api.complete_chore.assert_awaited_once_with(
+            "111", "12345", "2025-01-01", None, instance_time=None, category_id="67890"
+        )
 
     async def test_timeout_and_rejection_are_not_retried(self):
         for error in (TimeoutError(), SkylightAPIError("422")):

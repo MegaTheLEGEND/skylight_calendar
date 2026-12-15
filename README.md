@@ -141,7 +141,7 @@ Saving reloads the integration. Frame settings and connected-calendar lists are 
 | `switch` | Sleeping, sleep mode, night light, show captions, show heart, blur effect, start sound, side by side | Changes the frame directly. **Sleeping** is the app's "Sleep now" and wake; the rest are settings. |
 | `number` | Brightness (0–255), slideshow speed (0–240 s), night light brightness, sleep sound volume | Changes the frame directly. |
 | `time` | Sleeps at, wakes at | The frame's sleep schedule. |
-| `binary_sensor` | Calendar Plus, Screen asleep (deprecated), activated | Read-only. *Calendar Plus* (diagnostic) is whether the account has an active subscription — the thing star removal needs; *Screen asleep* is whether the display is off right now — the same state as the **Sleeping** switch, which can also act on it, so it stays only for existing automations and will be removed in a future release. The *sleep mode* switch is whether the schedule is on. |
+| `binary_sensor` | Calendar Plus, Screen asleep (deprecated), activated | Read-only. *Calendar Plus* (diagnostic) is whether the frame has Calendar Plus, as the frame reports it — the thing star removal needs; *Screen asleep* is whether the display is off right now — the same state as the **Sleeping** switch, which can also act on it, so it stays only for existing automations and will be removed in a future release. The *sleep mode* switch is whether the schedule is on. |
 | `image` | Latest frame photo | |
 
 Entities are only created for settings your frame reports. What Skylight reports varies by hardware, and a missing setting means "not supported on this frame" rather than "off". `sleep_mode`, `nightlight_color`, `sleep_sound` and `slideshow_style` are read-only diagnostic sensors instead of drop-down controls: only one value of each has ever been seen, and a guessed list of options would give controls that fail.
@@ -604,13 +604,7 @@ response_variable: found
 
 ### Repeating events
 
-Skylight stores a repeating event as one series and reports it as a single row — its first occurrence inside the polled range plus the rule — so a weekly event used to show up once in a 74-day window. The integration now generates the occurrences from the rule for the days you're looking at (daily, weekly, monthly and yearly rules, with intervals, weekdays and an end date; up to a year of occurrences per event per view).
-
-Editing follows how Skylight stores the series:
-
-- **All events** changes or deletes the whole series, exactly as Skylight does.
-- **This event only** and **this and following** are refused with a message, rather than silently changing every occurrence — Skylight has no per-occurrence exceptions. Delete and recreate the event if you need a one-off change.
-- An edit that HA doesn't mark as recurring (the series row itself, or an automation calling `calendar.update_event`) changes the whole series, as it always has.
+Skylight returns every occurrence of a repeating event as its own event, so each occurrence shows in the calendar in Home Assistant on its own day. Keep in mind what a change does: Skylight applies an edit or deletion addressed at **any one occurrence of a repeating event** to the whole event — editing one day's row in the calendar changes every day, and deleting it removes the entire event. To change a whole repeating event on purpose, use `skylight.update_event` or `skylight.delete_event` with the `event_id` of any of its occurrences. Single-occurrence exceptions can only be made in the Skylight app.
 
 ### Reading the meal plan for a date range
 
@@ -644,11 +638,11 @@ data:
 | **Skylight** isn't listed in **Add Integration** | Restart Home Assistant after installing, then refresh the browser page. For a manual install, check that `custom_components/skylight/manifest.json` is directly inside the configuration folder, with no extra folder level (see [Manual installation](#option-b-manual-installation)). |
 | "Wrong email or password" | Check that the same email and password sign you in to the Skylight app. If you've forgotten the password, reset it from Skylight's sign-in page. |
 | A calendar I disconnected (or renamed) still shows | A source calendar the frame no longer lists goes **unavailable** on the next poll and its entity is removed when the integration next reloads; a calendar that comes back reuses the same entity. A renamed calendar keeps its entity id and shows the new name after the next poll. |
-| A repeating event shows only once | Skylight returns a repeating event as one row with its rule; see [Repeating events](#repeating-events). |
 | Setup shows a link and asks for a code | Signing in directly didn't work (Skylight may have changed its page). Follow the steps on screen, and please [open an issue](https://github.com/MegaTheLEGEND/skylight_calendar/issues) with the warning from **Settings → System → Logs**. |
 | Browser sign-in keeps returning to the sign-in page | Try another browser or a private window, or clear cookies for `ourskylight.com`. |
 | Calendar shows no events | Events are polled 14 days back to 60 days ahead; other dates are fetched when you view them. If that fetch fails (Skylight unreachable), only the polled range is shown and the log says `showing the polled window only`. |
 | A new list doesn't appear | Wait for the next lists poll (2 minutes by default) or reload the integration. |
+| Editing or deleting one day of a repeating event changed every day | Skylight applies a change made to any occurrence of a repeating event to the whole event. Single-occurrence exceptions can only be made in the Skylight app; see [Repeating events](#repeating-events). |
 | No star sensor or to-do list for someone | They need a full family member profile on the frame, not only a calendar. |
 | Task Box sensor shows 0 | It only counts reusable chore templates. If you don't use the Task Box, that's expected. |
 | The Breakfast/Lunch/Dinner/Snack sensors are missing | The frame's meal categories couldn't be read before the integration set up. Reload the integration once Skylight answers; the sensors are created then. |

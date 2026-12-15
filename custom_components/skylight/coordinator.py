@@ -13,7 +13,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import SkylightAPI, SkylightAPIError, SkylightAuthError, _plus_status
+from .api import (
+    SkylightAPI,
+    SkylightAPIError,
+    SkylightAuthError,
+    _data_rows,
+    _frame_plus,
+)
 from .const import (
     CALENDAR_SCAN_INTERVAL,
     DOMAIN,
@@ -242,22 +248,36 @@ class SkylightListsCoordinator(DataUpdateCoordinator):
         )
         self.api = api
         self.frame_id = frame_id
+        # False until a poll fetched EVERY list's items: a list whose items
+        # fetch failed is absent from `data`, and that must never read as
+        # "deleted" (the calendar coordinator's source_calendars_ok rule).
+        self.lists_ok = False
 
     async def _async_update_data(self) -> dict:
         try:
             lists_resp = await self.api.get_lists(self.frame_id)
+            # A malformed or empty 200 must fail the poll, not read as "the
+            # frame has no lists": the registry cleanup below trusts a clean
+            # poll, and an empty-body 200 parses to {} (review round 6).
+            if not isinstance(lists_resp, dict) or "data" not in lists_resp:
+                raise SkylightAPIError(
+                    "lists → 200 with an unexpected shape (no data member)"
+                )
+            entries = _data_rows(lists_resp, "lists")
         except SkylightAuthError as err:
             raise ConfigEntryAuthFailed(f"Auth failed: {err}") from err
         except SkylightAPIError as err:
             raise UpdateFailed(str(err)) from err
 
         out: dict[str, dict] = {}
-        for entry in lists_resp.get("data", []):
+        lists_ok = True
+        for entry in entries:
             lid = str(entry.get("id"))
             attrs = entry.get("attributes", {})
             try:
                 detail = await self.api.get_list_items(self.frame_id, lid)
             except (SkylightAuthError, SkylightAPIError) as err:
+                lists_ok = False
                 _LOGGER.warning("Failed to fetch items for list %s: %s", lid, err)
                 continue
             items = []
@@ -281,6 +301,7 @@ class SkylightListsCoordinator(DataUpdateCoordinator):
                 "kind": attrs.get("kind"),
                 "items": items,
             }
+        self.lists_ok = lists_ok
         return out
 
 
@@ -460,11 +481,12 @@ class SkylightFrameCoordinator(DataUpdateCoordinator):
         result: dict[str, Any] = {"device_id": primary["id"], "attributes": primary["attributes"]}
         # Calendar Plus status rides along on the frame's poll (best effort: the
         # device read above already validated auth, so a failure here is only
-        # the sensor going unknown until the next poll).
+        # the sensor going unknown until the next poll). It comes from the
+        # frames payload, not plus_access — see api._frame_plus.
         try:
-            result["plus_access"] = _plus_status(await self.api.get_plus_access())
+            result["plus"] = _frame_plus(await self.api.get_frames(), self.frame_id)
         except (SkylightAPIError, SkylightAuthError) as err:
-            _LOGGER.debug("plus_access fetch failed: %s", err)
+            _LOGGER.debug("frames fetch for Plus status failed: %s", err)
         return result
 
 

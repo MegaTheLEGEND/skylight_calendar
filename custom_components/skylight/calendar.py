@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Mapping
-from dataclasses import replace as _dc_replace
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from homeassistant.components.calendar import (
@@ -154,222 +152,6 @@ def _to_all_day(start: date | datetime, end: date | datetime) -> tuple[date, dat
     return start_day, end_day
 
 
-# ── Repeating events ──────────────────────────────────────────────────
-#
-# Skylight returns a repeating event as ONE row per range — its first
-# occurrence inside the requested range, plus the rule — and never expands
-# it. Without the expansion below a weekly event shows once in a 74-day poll
-# window. The occurrences are generated here, from the rule, for the view
-# that asks. Bounded so a daily series cannot dominate a wide view.
-
-_MAX_OCCURRENCES = 366
-_WEEKDAYS = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
-_UNTIL_RE = re.compile(r"^(\d{8})(?:T(\d{6})(Z)?)?$")
-
-
-def _rrule_body(attrs: Mapping[str, Any]) -> str | None:
-    """The rule of a repeating event the way HA wants it: the bare RRULE body."""
-    if not attrs.get("recurring"):
-        return None
-    lines = attrs.get("rrule")
-    if isinstance(lines, str):
-        lines = [lines]
-    if not isinstance(lines, list):
-        return None
-    for line in lines:
-        if not isinstance(line, str):
-            continue
-        body = line.strip()
-        if body[:6].upper() == "RRULE:":
-            body = body[6:]
-        if body:
-            return body
-    return None
-
-
-def _parse_rrule(rule: str | None) -> dict[str, Any] | None:
-    """The RRULE subset Skylight's own UI produces, or None for anything else.
-
-    Supported: FREQ DAILY/WEEKLY/MONTHLY/YEARLY, INTERVAL, weekly BYDAY,
-    UNTIL (date or UTC datetime), WKST. UNTIL is inclusive. On an all-day
-    series a datetime UNTIL is read as its own calendar date (a date encoded
-    as midnight, whatever the zone); on a timed series an aware UNTIL is
-    compared in the series' zone and a naive one as HA-local wall time
-    (RFC 5545 requires UTC there, so a naive value is a generator's
-    shorthand). Everything else — COUNT, BYMONTHDAY,
-    ordinal weekdays, other frequencies — returns None, and the master row is
-    shown unexpanded rather than on wrong days. COUNT is refused on purpose:
-    the row is anchored at its first occurrence inside the polled range, not
-    at the series' first, so a count cannot be honoured. A monthly series on
-    the 31st skips the months that have no 31st.
-    """
-    if not isinstance(rule, str):
-        return None
-    parts: dict[str, str] = {}
-    for kv in rule.strip().upper().split(";"):
-        if not kv:
-            continue
-        key, sep, value = kv.partition("=")
-        if not sep or not key:
-            return None
-        parts[key] = value
-    freq = parts.get("FREQ")
-    if freq not in {"DAILY", "WEEKLY", "MONTHLY", "YEARLY"}:
-        return None
-    if set(parts) - {"FREQ", "INTERVAL", "BYDAY", "UNTIL", "WKST"}:
-        return None
-    try:
-        interval = int(parts.get("INTERVAL") or 1)
-    except ValueError:
-        return None
-    if interval < 1:
-        return None
-    byday = [d for d in parts.get("BYDAY", "").split(",") if d]
-    if byday and (freq != "WEEKLY" or any(d not in _WEEKDAYS for d in byday)):
-        return None
-    until: date | datetime | None = None
-    if "UNTIL" in parts:
-        m = _UNTIL_RE.fullmatch(parts["UNTIL"])
-        if not m:
-            return None
-        try:
-            day = date(int(m[1][:4]), int(m[1][4:6]), int(m[1][6:]))
-        except ValueError:
-            return None
-        if m[2]:
-            clock = time(int(m[2][:2]), int(m[2][2:4]), int(m[2][4:6]))
-            until = datetime.combine(day, clock, tzinfo=UTC if m[3] else None)
-        else:
-            until = day
-    return {
-        "freq": freq,
-        "interval": interval,
-        "byday": byday,
-        "until": until,
-        "wkst": _WEEKDAYS.get(parts.get("WKST", "MO"), 0),
-    }
-
-
-def _day_matches(
-    day: date, anchor: date, rule: Mapping[str, Any], weekdays: list[int]
-) -> bool:
-    freq, interval = rule["freq"], rule["interval"]
-    if freq == "DAILY":
-        return (day - anchor).days % interval == 0
-    if freq == "WEEKLY":
-        if weekdays and day.weekday() not in weekdays:
-            return False
-        week_start = anchor - timedelta(days=(anchor.weekday() - rule["wkst"]) % 7)
-        return ((day - week_start).days // 7) % interval == 0
-    if freq == "MONTHLY":
-        months = (day.year - anchor.year) * 12 + (day.month - anchor.month)
-        return day.day == anchor.day and months % interval == 0
-    return (
-        day.month == anchor.month
-        and day.day == anchor.day
-        and (day.year - anchor.year) % interval == 0
-    )
-
-
-def _occurrences(
-    anchor_start: date | datetime,
-    anchor_end: date | datetime,
-    rule: Mapping[str, Any],
-    window_end: date | datetime,
-    not_before: date | datetime | None = None,
-):
-    """Yield ``(start, end)`` per occurrence from the anchor, starting before ``window_end``.
-
-    The anchor is an occurrence itself; ``window_end`` is exclusive (an
-    occurrence starting exactly there — an all-day one on a bare-date
-    ``window_end`` included — is not produced). The local wall clock is
-    stepped a day at a time and the tzinfo re-attached, so a series keeps its
-    wall time across DST changes; the duration is preserved. Occurrences
-    ending at or before ``not_before`` are skipped without counting against
-    the cap, so a long-running daily series still fills a view far ahead of
-    its anchor.
-    """
-    all_day = not isinstance(anchor_start, datetime)
-    if all_day:
-        wall, end_wall, tz = anchor_start, anchor_end, None
-    else:
-        local = dt_util.as_local(anchor_start)
-        tz = local.tzinfo
-        wall, end_wall = local.replace(tzinfo=None), dt_util.as_local(anchor_end).replace(tzinfo=None)
-    duration = end_wall - wall
-    # RFC 5545: WEEKLY without BYDAY repeats on the anchor's own weekday.
-    weekdays = [_WEEKDAYS[d] for d in rule["byday"]] or (
-        [wall.weekday()] if rule["freq"] == "WEEKLY" else []
-    )
-    until = rule["until"]
-    until_wall: date | datetime | None = None
-    if isinstance(until, datetime):
-        if all_day:
-            # Real generators (Outlook) write ...T000000Z for all-day events:
-            # a date encoded as midnight. Take its own calendar date — moving
-            # it into the host's zone first would shift it a day west of UTC.
-            until_wall = until.date()
-        else:
-            until_wall = (until.astimezone(tz) if tz and until.tzinfo else until).replace(tzinfo=None) if until.tzinfo else until
-    elif until is not None:
-        # A bare-date UNTIL covers its whole day.
-        until_wall = until if all_day else datetime.combine(until, time.max)
-    window_end_dt = _as_datetime(window_end)
-    not_before_dt = None if not_before is None else _as_datetime(not_before)
-    produced = 0
-    day = wall
-    while produced < _MAX_OCCURRENCES:
-        start = day if all_day else day.replace(tzinfo=tz)
-        # Starting exactly at the view end is outside a strict-overlap view.
-        if _as_datetime(start) >= window_end_dt:
-            break
-        if until_wall is not None and day > until_wall:
-            break
-        if _day_matches(day, wall, rule, weekdays):
-            end = day + duration if all_day else (day + duration).replace(tzinfo=tz)
-            if not_before_dt is not None and _as_datetime(end) <= not_before_dt:
-                day += timedelta(days=1)
-                continue
-            yield start, end
-            produced += 1
-        day += timedelta(days=1)
-
-
-def _expand_event(
-    ev: CalendarEvent, rule: Mapping[str, Any], view_start: datetime, view_end: datetime
-) -> list[CalendarEvent]:
-    """Occurrences of a repeating event that overlap the view, earliest first.
-
-    The anchor row keeps ``recurrence_id`` None — HA reads that as "the
-    series" — and every later occurrence carries its own start as
-    ``recurrence_id``, so HA can tell the two apart when the user edits one.
-    """
-    out: list[CalendarEvent] = []
-    for start, end in _occurrences(ev.start, ev.end, rule, view_end, not_before=view_start):
-        if _as_datetime(end) <= _as_datetime(view_start):
-            continue
-        if (start, end) == (ev.start, ev.end):
-            # The anchor row itself (found by value: occurrences before the
-            # view are skipped, so position says nothing).
-            out.append(ev)
-        else:
-            out.append(_dc_replace(ev, start=start, end=end, recurrence_id=start.isoformat()))
-        if len(out) >= _MAX_OCCURRENCES:
-            break
-    return out
-
-
-def _next_occurrence(ev: CalendarEvent, rule: Mapping[str, Any], now: datetime) -> CalendarEvent | None:
-    """The occurrence of a repeating event that is running or next."""
-    horizon = _as_datetime(now) + timedelta(days=_MAX_OCCURRENCES)
-    for start, end in _occurrences(ev.start, ev.end, rule, horizon, not_before=now):
-        if _as_datetime(end) > _as_datetime(now):
-            if (start, end) == (ev.start, ev.end):
-                return ev
-            return _dc_replace(ev, start=start, end=end, recurrence_id=start.isoformat())
-    return None
-
-
 def _parse_events(
     raw_events: dict, source_id: str | None = None, source_key: str | None = None
 ) -> list[CalendarEvent]:
@@ -414,8 +196,6 @@ def _parse_events(
                 # uid is what HA hands back on update/delete, so it has to be the
                 # id Skylight addresses the event by.
                 uid=str(ev.get("id")) if ev.get("id") is not None else None,
-                # The rule of a repeating event, as a bare RRULE body (HA's form).
-                rrule=_rrule_body(attrs),
             )
         )
     return events
@@ -519,14 +299,10 @@ class _SkylightCalendarBase(
     def event(self) -> CalendarEvent | None:
         now = dt_util.now()
         # An event still running has the earliest start of everything that
-        # ends in the future, so sorting by start puts it first. A repeating
-        # event counts at its next occurrence, not at its anchor.
-        upcoming: list[CalendarEvent] = []
-        for e in self._all_events():
-            rule = _parse_rrule(e.rrule) if e.rrule else None
-            nxt = _next_occurrence(e, rule, now) if rule else (e if _as_datetime(e.end) > now else None)
-            if nxt is not None:
-                upcoming.append(nxt)
+        # ends in the future, so sorting by start puts it first. Skylight
+        # already returns every occurrence of a repeating event as its own
+        # row, so there is nothing to expand here.
+        upcoming = [e for e in self._all_events() if _as_datetime(e.end) > now]
         upcoming.sort(key=lambda e: _as_datetime(e.start))
         return upcoming[0] if upcoming else None
 
@@ -539,13 +315,6 @@ class _SkylightCalendarBase(
         events = self._all_events()
         if not self.coordinator.covers(start_date.date(), end_date.date()):
             events = await self._with_live_events(events, start_date, end_date)
-        # Repeating events fill the view from their rule; everything else is
-        # already one row per event.
-        expanded: list[CalendarEvent] = []
-        for ev in events:
-            rule = _parse_rrule(ev.rrule) if ev.rrule else None
-            expanded.extend(_expand_event(ev, rule, start_date, end_date) if rule else [ev])
-        events = expanded
         # Strict overlap, with all-day events compared as local midnights, so a
         # bare-date event never hits a date/datetime comparison error.
         return [
@@ -639,7 +408,7 @@ class _SkylightCalendarBase(
         recurrence_id: str | None = None,
         recurrence_range: str | None = None,
     ) -> None:
-        _recurrence_policy(recurrence_id, recurrence_range)
+        _reject_recurrence_range(recurrence_range)
         attributes = _to_skylight_fields(event)
         if not attributes:
             return
@@ -662,7 +431,7 @@ class _SkylightCalendarBase(
         recurrence_id: str | None = None,
         recurrence_range: str | None = None,
     ) -> None:
-        _recurrence_policy(recurrence_id, recurrence_range)
+        _reject_recurrence_range(recurrence_range)
         try:
             await self.coordinator.api.delete_calendar_event(self._frame_id, uid)
         except (SkylightAPIError, SkylightAuthError) as err:
@@ -682,36 +451,24 @@ def _unkeyed(ev: CalendarEvent) -> tuple:
         ev.summary,
         getattr(ev, "description", None) or "",
         getattr(ev, "location", None) or "",
-        getattr(ev, "rrule", None) or "",
     )
 
 
-def _recurrence_policy(
-    recurrence_id: str | None, recurrence_range: str | None
-) -> None:
-    """What HA may do to a repeating event, given how Skylight stores one.
+def _reject_recurrence_range(recurrence_range: str | None) -> None:
+    """Refuse the series-wide range HA's calendar UI can ask for.
 
-    Skylight keeps a repeating event as a single series with no per-occurrence
-    exceptions, so every write is series-wide. "All events" is exactly that
-    and is allowed; "this event only" and "this and following" are refused
-    rather than silently changing every occurrence. An edit HA does not mark
-    as recurring (the series row, or a client without recurrence support)
-    keeps the series-wide behaviour it always had.
+    Wire-proven 2026-12-15: Skylight returns every occurrence of a repeating
+    event as its own row with a composite id (``<master>-<epoch>``), and an
+    edit or delete addressed at ONE of those ids changes or removes the
+    WHOLE series. Rows carry no rule, so HA shows a plain single-event
+    dialog and never asks for a range here; if a range is ever sent ("this
+    and following", "all"), there is no truthful counterpart for it on the
+    wire, so it is refused rather than guessed at.
     """
-    if recurrence_range == "ALL":
-        return
-    if recurrence_range == "THISANDFUTURE":
-        raise HomeAssistantError(
-            "Skylight can only change the whole series of a repeating event, "
-            "not this and following occurrences."
-        )
     if recurrence_range:
-        raise HomeAssistantError(f"Unknown recurrence range: {recurrence_range}")
-    if recurrence_id:
         raise HomeAssistantError(
-            "Skylight stores a repeating event as a single series: changing "
-            "one occurrence would change every occurrence. Choose 'All "
-            "events' to change the series, or delete and recreate it."
+            "Skylight can only edit or delete a single event occurrence, not a "
+            "whole recurrence range."
         )
 
 

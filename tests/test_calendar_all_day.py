@@ -15,9 +15,8 @@ from __future__ import annotations
 
 import ast
 import dataclasses
-import re
 import unittest
-from datetime import UTC, date, datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -35,7 +34,6 @@ class CalendarEvent:
     location: str | None = None
     uid: str | None = None
     recurrence_id: str | None = None
-    rrule: str | None = None
 
 
 def _parse_datetime(value: str):
@@ -57,12 +55,11 @@ NOW = datetime(2030, 10, 11, 12, 0, 0)  # naive on purpose: same clock as the st
 def load_calendar_nodes():
     """Compile the parsing helpers and the two read methods without Home Assistant."""
     tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-    wanted_functions = {"_parse_wire_datetime", "_as_datetime", "_to_all_day", "_parse_events", "_rrule_body", "_parse_rrule", "_occurrences", "_day_matches", "_expand_event", "_next_occurrence"}
-    wanted_consts = {"_MAX_OCCURRENCES", "_WEEKDAYS", "_UNTIL_RE"}
+    wanted_functions = {"_parse_wire_datetime", "_as_datetime", "_to_all_day", "_parse_events"}
     wanted_methods = {"event", "async_get_events"}
     nodes = []
     for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in wanted_functions or isinstance(node, ast.Assign) and any(isinstance(t_, ast.Name) and t_.id in wanted_consts for t_ in node.targets):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in wanted_functions:
             nodes.append(node)
         elif isinstance(node, ast.ClassDef) and node.name == "_SkylightCalendarBase":
             for item in node.body:
@@ -74,8 +71,7 @@ def load_calendar_nodes():
     scope = {
         "date": date, "datetime": datetime, "timedelta": timedelta, "time": time,
         "Mapping": dict, "Any": object, "HomeAssistant": object,
-        "CalendarEvent": CalendarEvent, "re": re, "timezone": timezone, "UTC": UTC,
-        "_dc_replace": dataclasses.replace,
+        "CalendarEvent": CalendarEvent, "timezone": timezone,
         "dt_util": NS(parse_datetime=_parse_datetime, start_of_local_day=_start_of_local_day, now=lambda: NOW, as_local=lambda v: v),
     }
     exec(compile(module, str(SOURCE), "exec"), scope)
@@ -198,6 +194,13 @@ class RangeTests(unittest.TestCase):
         self.assertEqual(self.scope["event"](self.entity([later, running, all_day])).summary, "all day, still running")
         self.assertEqual(self.scope["event"](self.entity([later])).summary, "later today")
         self.assertIsNone(self.scope["event"](self.entity([])))
+
+    def test_event_ignores_rows_that_already_ended(self):
+        # review round 5: the end>now filter was unpinned — no fixture had a past row
+        over = CalendarEvent(start=datetime(2030, 10, 10, 9), end=datetime(2030, 10, 10, 10), summary="already over")
+        later = CalendarEvent(start=datetime(2030, 10, 11, 15), end=datetime(2030, 10, 11, 16), summary="later today")
+        self.assertEqual(self.scope["event"](self.entity([over, later])).summary, "later today")
+        self.assertIsNone(self.scope["event"](self.entity([over])))
 
 
 def asyncio_run(coro):

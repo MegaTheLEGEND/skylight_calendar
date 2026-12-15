@@ -33,7 +33,7 @@ from .api import (
     SkylightAPIError,
     SkylightAuthError,
     _data_rows,
-    _plus_status,
+    _frame_plus,
 )
 from .buddy import SkylightBuddyCoordinator
 from .chore_ids import split_chore_uid
@@ -1205,7 +1205,12 @@ async def _complete_chore(
         raise HomeAssistantError("Chore is assigned to a different family member")
     await api.complete_chore(
         frame_id, series_id, completed_on.isoformat(), instance_date,
-        instance_time=instance_time, category_id=category_id,
+        instance_time=instance_time,
+        # Only an up-for-grabs completion names its recipient. For a chore
+        # that already has an assignee Skylight rejects the field outright
+        # (422 "category_id must be blank", seen live) — the member is the
+        # chore's own, and the check above has already confirmed it matches.
+        category_id=category_id if attrs.get("up_for_grabs") else None,
     )
 
 
@@ -1333,12 +1338,12 @@ async def _remove_stars(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]
     # account first so the refusal is ours and readable; if the check itself
     # fails, let Skylight's own answer decide (best effort, never a block).
     try:
-        plus = _plus_status(await api.get_plus_access())
+        plus = _frame_plus(await api.get_frames(), frame_id)
     except (SkylightAPIError, SkylightAuthError):
         # Not a subclass pair: an auth failure on the pre-check must also let
         # Skylight's own answer decide (the real call is translated there).
         plus = None
-    if plus is not None and not plus["active"]:
+    if plus is not None and plus["active"] is False:
         raise HomeAssistantError(
             "Removing stars needs an active Skylight Calendar Plus subscription; "
             "this account doesn't have one."

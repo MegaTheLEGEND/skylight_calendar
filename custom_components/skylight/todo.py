@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from datetime import date, datetime
+from typing import Any
 
 from homeassistant.components.todo import (
     TodoItem,
@@ -13,6 +15,7 @@ from homeassistant.components.todo import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -41,13 +44,15 @@ async def async_setup_entry(
 
     entities: list[TodoListEntity] = []
 
-    # 1) One entity per Skylight list.
+    # 1) One entity per Skylight list, tracked by id so later polls can mark
+    #    one unavailable, bring it back, or refresh its name in place.
+    per_list: dict[str, SkylightTodoList] = {}
     for list_id, list_data in (lists_coord.data or {}).items():
-        entities.append(
-            SkylightTodoList(
-                lists_coord, api, frame_id, frame_name, list_id, list_data["name"]
-            )
+        entity = SkylightTodoList(
+            lists_coord, api, frame_id, frame_name, list_id, list_data["name"]
         )
+        per_list[list_id] = entity
+        entities.append(entity)
 
     # 2) One entity per family member: their chore queue (completeable from HA).
     for cat_id, label in _profile_categories(sensor_coord.data or {}):
@@ -59,29 +64,56 @@ async def async_setup_entry(
 
     async_add_entities(entities)
 
-    known_lists: set[str] = {
-        e.list_id for e in entities if isinstance(e, SkylightTodoList)
-    }
+    # Registry entries of lists that were deleted while the integration was
+    # not loaded are dropped here; a list deleted under a running integration
+    # goes unavailable on the next poll (below) and is dropped at the next
+    # setup. Only a poll that fetched EVERY list's items may retire anything:
+    # a list whose items fetch failed is absent from the data without being
+    # gone, and removing its entry would discard the user's name, icon, area
+    # and aliases (a returning list gets a fresh entity id; customisations
+    # are not restored).
+    if lists_coord.lists_ok:
+        _remove_stale_list_entries(hass, entry, frame_id, set(per_list))
 
     @callback
     def _handle_lists_update() -> None:
-        current = set((lists_coord.data or {}).keys())
-        new_ids = current - known_lists
-        if not new_ids:
-            return
-        new_entities = []
-        for lid in new_ids:
-            ldata = lists_coord.data[lid]
-            new_entities.append(
-                SkylightTodoList(
+        current = lists_coord.data or {}
+        changed: list[SkylightTodoList] = []
+        new_entities: list[TodoListEntity] = []
+        for lid, ldata in current.items():
+            entity = per_list.get(lid)
+            if entity is None:
+                entity = SkylightTodoList(
                     lists_coord, api, frame_id, frame_name, lid, ldata["name"]
                 )
-            )
-            known_lists.add(lid)
+                per_list[lid] = entity
+                new_entities.append(entity)
+            elif entity.update_source(ldata):
+                changed.append(entity)
+        if lists_coord.lists_ok:
+            for lid, entity in per_list.items():
+                if lid not in current and not entity.list_missing:
+                    entity.mark_list_missing()
+                    changed.append(entity)
         if new_entities:
             async_add_entities(new_entities)
+        for entity in changed:
+            if entity.hass is not None:
+                entity.async_write_ha_state()
 
     entry.async_on_unload(lists_coord.async_add_listener(_handle_lists_update))
+
+
+def _remove_stale_list_entries(
+    hass: HomeAssistant, entry: ConfigEntry, frame_id: str, live_ids: set[str]
+) -> None:
+    """Drop registry entries of lists that no longer exist (the per-member chore lists are untouched)."""
+    registry = er.async_get(hass)
+    prefix = f"skylight_{frame_id}_list_"
+    for reg_entry in er.async_entries_for_config_entry(registry, entry.entry_id):
+        uid = reg_entry.unique_id or ""
+        if uid.startswith(prefix) and uid[len(prefix):] not in live_ids:
+            registry.async_remove(reg_entry.entity_id)
 
 
 def _profile_categories(data: dict) -> list[tuple[str, str]]:
@@ -160,12 +192,36 @@ class SkylightTodoList(CoordinatorEntity[SkylightListsCoordinator], TodoListEnti
         self.list_id = list_id
         self._attr_name = list_name
         self._attr_unique_id = f"skylight_{frame_id}_list_{list_id}"
+        self._list_missing = False
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, frame_id)},
             name=frame_name,
             manufacturer="Skylight",
             model="Calendar Frame",
         )
+
+    @property
+    def list_missing(self) -> bool:
+        """The frame no longer has this list."""
+        return self._list_missing
+
+    @property
+    def available(self) -> bool:
+        # Unavailable, not removed, from the poll that notices: automations and
+        # history keep their entity, and a list that comes back reuses it.
+        return super().available and not self._list_missing
+
+    def update_source(self, data: Mapping[str, Any]) -> bool:
+        """The list is still there: bring the entity back, refresh its name."""
+        was_missing = self._list_missing
+        self._list_missing = False
+        name = (data or {}).get("name") or self._attr_name
+        renamed = name != self._attr_name
+        self._attr_name = name
+        return was_missing or renamed
+
+    def mark_list_missing(self) -> None:
+        self._list_missing = True
 
     @property
     def todo_items(self) -> list[TodoItem] | None:

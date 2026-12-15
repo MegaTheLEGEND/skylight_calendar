@@ -71,23 +71,6 @@ class UnidentifiedEventMergeTests(unittest.TestCase):
         summaries = sorted(e.summary for e in merged)
         self.assertEqual(summaries, ["Another no-id", "Fresh", "No-id row", "Picked up"])
 
-    def test_id_less_rows_differing_only_in_their_rule_are_both_kept(self):
-        rig = Rig(api=None)
-        cached = [all_day(None, "2030-10-11", "2030-10-12", "Same text")]
-        cached[0].rrule = None
-        live = {"data": [{"attributes": {"starts_at": "2030-10-11", "ends_at": "2030-10-12", "all_day": True, "summary": "Same text", "recurring": True, "rrule": ["RRULE:FREQ=WEEKLY;BYDAY=SA"]}}]}
-
-        async def fetch(start, end):
-            return live
-
-        rig.coordinator.async_fetch_events = fetch
-        entity = rig.bind(rig.entity(cached))
-        import asyncio
-
-        merged = asyncio.run(entity._with_live_events(list(cached), datetime(2030, 10, 1), datetime(2030, 11, 1)))
-        self.assertEqual(len(merged), 2)
-        self.assertEqual(sorted(str(e.rrule) for e in merged), ["FREQ=WEEKLY;BYDAY=SA", "None"])
-
     def test_identified_events_still_merge_by_uid(self):
         rig = Rig(api=None)
         cached = [all_day("1", "2030-10-11", "2030-10-12", "Same uid, cached copy")]
@@ -106,3 +89,86 @@ class UnidentifiedEventMergeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RecurrenceRangeRefusalTests(unittest.TestCase):
+    """A series-wide range is refused on BOTH entity write paths before anything reaches the wire
+    (review round 5: removing either call, or emptying the body, left the suite green)."""
+
+    def setUp(self):
+        import ast
+
+        from test_calendar_entity_writes import (
+            SOURCE,
+            SkylightAPIError,
+            SkylightAuthError,
+            load_raise_write_error,
+        )
+
+        tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in {"_reject_recurrence_range", "_to_skylight_fields", "_wire_datetime", "_localize"}]
+        for cls in tree.body:
+            if isinstance(cls, ast.ClassDef) and cls.name == "_SkylightCalendarBase":
+                nodes += [m for m in cls.body if isinstance(m, ast.AsyncFunctionDef) and m.name in {"async_update_event", "async_delete_event"}]
+        future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
+        scope = {"date": date, "datetime": datetime, "Mapping": dict, "Any": object, "HomeAssistantError": HomeAssistantError,
+                 "SkylightAPIError": SkylightAPIError, "SkylightAuthError": SkylightAuthError,
+                 "raise_write_error": load_raise_write_error(HomeAssistantError),
+                 "dt_util": NS(as_local=lambda v: v.replace(tzinfo=CHICAGO) if v.tzinfo is None else v)}
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[])), str(SOURCE), "exec"), scope)  # noqa: S102
+        self.scope = scope
+        self.calls = []
+
+        async def update(fid, uid, attrs):
+            self.calls.append(("update", uid, attrs))
+
+        async def delete(fid, uid):
+            self.calls.append(("delete", uid))
+
+        async def refresh():
+            self.calls.append(("refresh",))
+
+        self.entity = NS(_frame_id="111", _timezone=lambda: "America/Chicago",
+                         coordinator=NS(api=NS(update_calendar_event=update, delete_calendar_event=delete), async_request_refresh=refresh))
+
+    def test_update_refuses_a_series_wide_range_before_the_wire(self):
+        import asyncio
+
+        for rng in ("ALL", "THISANDFUTURE"):
+            with self.assertRaises(HomeAssistantError):
+                asyncio.run(self.scope["async_update_event"](self.entity, "12345", {"summary": "x"}, recurrence_range=rng))
+        self.assertEqual(self.calls, [])
+
+    def test_delete_refuses_a_series_wide_range_before_the_wire(self):
+        import asyncio
+
+        for rng in ("ALL", "THISANDFUTURE"):
+            with self.assertRaises(HomeAssistantError):
+                asyncio.run(self.scope["async_delete_event"](self.entity, "12345", recurrence_range=rng))
+        self.assertEqual(self.calls, [])
+
+    def test_no_range_goes_through_on_both_paths(self):
+        import asyncio
+
+        asyncio.run(self.scope["async_update_event"](self.entity, "12345", {"summary": "x"}))
+        asyncio.run(self.scope["async_delete_event"](self.entity, "12345"))
+        self.assertEqual([c[0] for c in self.calls], ["update", "refresh", "delete", "refresh"])
+
+
+class UnkeyedTextTests(unittest.TestCase):
+    def test_id_less_rows_at_the_same_time_that_differ_in_text_are_both_kept(self):
+        # review round 5: the only content-distinguishing test went with the F6 revert
+        rig = Rig(api=None)
+        cached = [all_day(None, "2030-10-11", "2030-10-12", "Same text")]
+        cached[0].description = "cached copy"
+        live = {"data": [{"attributes": {"starts_at": "2030-10-11", "ends_at": "2030-10-12", "all_day": True, "summary": "Same text", "description": "live copy"}}]}
+
+        async def fetch(start, end):
+            return live
+
+        rig.coordinator.async_fetch_events = fetch
+        entity = rig.bind(rig.entity(cached))
+        import asyncio
+
+        merged = asyncio.run(entity._with_live_events(list(cached), datetime(2030, 10, 1), datetime(2030, 11, 1)))
+        self.assertEqual(sorted(e.description for e in merged), ["cached copy", "live copy"])
