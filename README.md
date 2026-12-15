@@ -627,6 +627,7 @@ data:
 | A new list doesn't appear | Wait for the next lists poll (2 minutes by default) or reload the integration. |
 | No star sensor or to-do list for someone | They need a full family member profile on the frame, not only a calendar. |
 | Task Box sensor shows 0 | It only counts reusable chore templates. If you don't use the Task Box, that's expected. |
+| The Breakfast/Lunch/Dinner/Snack sensors are missing | The frame's meal categories couldn't be read before the integration set up. Reload the integration once Skylight answers; the sensors are created then. |
 | `... is not under a path Home Assistant is allowed to read` | The photo is outside an allowed folder. Move it to `/config/www` or your media folder, or allow its folder as shown in [Uploading photos and videos](#uploading-photos-and-videos). |
 | Ticking a timed repeating chore fails with `422` | Update to the latest version ([#18](https://github.com/MegaTheLEGEND/skylight_calendar/issues/18)). |
 

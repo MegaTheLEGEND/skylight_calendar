@@ -56,11 +56,10 @@ def other_account_categories() -> dict:
 
 class MealSlotsTests(unittest.TestCase):
     def setUp(self):
-        const = load_const()
         self.scope = load_functions(
             PKG / "sensor.py",
             {"_meal_slots", "_meal_slot_names", "_enrich_meal", "_meal_when"},
-            {"MEAL_CATEGORY_NAMES": const.MEAL_CATEGORY_NAMES},
+            {},
         )
 
     def test_slots_come_from_the_frame_with_its_own_ids(self):
@@ -71,12 +70,24 @@ class MealSlotsTests(unittest.TestCase):
         )
         self.assertEqual(self.scope["_meal_slot_names"]({"meal_categories": other_account_categories()})["7000003"], "Dinner")
 
-    def test_falls_back_to_well_known_ids_only_without_a_frame_list(self):
-        const_names = list(self.scope["MEAL_CATEGORY_NAMES"].items())
+    def test_no_slots_at_all_without_a_frame_list(self):
+        # Deliberately no hard-coded fallback: those IDs would be one
+        # household's and dead sensors everywhere else (D2, 2026-12-15).
         for data in ({}, {"meal_categories": None}, {"meal_categories": {"data": []}},
                      {"meal_categories": {"data": [{"id": "", "attributes": {"label": "X"}}]}}):
             with self.subTest(data=data):
-                self.assertEqual(self.scope["_meal_slots"](data), const_names)
+                self.assertEqual(self.scope["_meal_slots"](data), [])
+                self.assertEqual(self.scope["_meal_slot_names"](data), {})
+        # The integration no longer ships any household's meal-slot ID.
+        self.assertNotIn("MEAL_CATEGORY_NAMES", (PKG / "const.py").read_text(encoding="utf-8"))
+
+    def test_a_meal_without_slot_names_falls_back_to_other(self):
+        enrich = self.scope["_enrich_meal"]
+        meal = {"id": "1", "attributes": {"summary": "Tacos"},
+                "relationships": {"meal_category": {"data": {"id": "7000003"}}}}
+        for slot_names in (None, {}):
+            with self.subTest(slot_names=slot_names):
+                self.assertEqual(enrich(meal, {}, {}, slot_names)["category"], "Other")
 
     def test_meal_category_resolves_through_the_frame_slots(self):
         enrich = self.scope["_enrich_meal"]
@@ -149,6 +160,11 @@ class SlotIdDocsTests(unittest.TestCase):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertNotIn('meal_category_id: "9115872"', readme)
         self.assertIn("IDs differ per account", readme)
+        # Not in code either: the former fallback meal-slot IDs were one
+        # household's (D2, 2026-12-15) and must not come back.
+        for path in PKG.glob("*.py"):
+            with self.subTest(path=path.name):
+                self.assertNotRegex(path.read_text(encoding="utf-8"), r"\b911587[0-9]\b")
 
     def test_id_examples_use_the_placeholder_convention(self):
         # Record IDs (frames, members, slots, recipes) are per-account values;

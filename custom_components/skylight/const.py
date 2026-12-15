@@ -72,15 +72,3 @@ CHORE_STATUS_PENDING = "pending"
 # Statuses that count as done when *reading* the feed. Both spellings are
 # accepted so an API-version change can't silently un-tick every chore in HA.
 CHORE_COMPLETE_STATUSES = frozenset({"complete", "completed"})
-
-# Fallback meal-slot IDs. Skylight assigns different category IDs per account,
-# so the slots come from the frame itself (``get_meal_categories``, exposed to
-# the sensors as ``coordinator.data["meal_categories"]``). These well-known IDs
-# are only used when that list couldn't be fetched, so a transient failure
-# never blanks the slot sensors.
-MEAL_CATEGORY_NAMES = {
-    "9115870": "Breakfast",
-    "9115871": "Lunch",
-    "9115872": "Dinner",
-    "9115873": "Snack",
-}
