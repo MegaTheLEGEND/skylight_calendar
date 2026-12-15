@@ -64,5 +64,19 @@ class UploadMediaEventLoopTests(unittest.TestCase):
         self.assertIn('raise FileNotFoundError(f"File not found: {path}")', self.src)
 
 
+class UploadSigningOffloadTests(unittest.TestCase):
+    """The HACS reviewer's follow-up on the merged submission: SHA-256 of the
+    complete upload body is CPU-bound and must not run on the event loop."""
+
+    def test_signing_runs_in_a_worker_thread(self):
+        src = (ROOT / "custom_components/skylight/api.py").read_text(encoding="utf-8")
+        start = src.index("async def upload_media")
+        nxt = src.find("async def ", start + 1)
+        body = src[start : nxt if nxt != -1 else len(src)]
+        self.assertNotIn("put_headers = _sigv4_sign(", body)
+        i = body.index("await asyncio.to_thread(")
+        self.assertIn("_sigv4_sign", body[i : i + 80])
+
+
 if __name__ == "__main__":
     unittest.main()

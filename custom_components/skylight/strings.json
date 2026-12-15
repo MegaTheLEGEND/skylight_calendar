@@ -11,7 +11,7 @@
       },
       "browser": {
         "title": "Sign in to Skylight in your browser",
-        "description": "Signing in directly didn't work, so sign in on Skylight's own page instead.\n\n1. [Open Skylight sign-in]({auth_url}) in a new tab.\n2. Sign in with your Skylight email and password.\n3. When the page finishes loading, look at your browser's address bar. It will contain `?code=…`.\n4. Copy the value of `code` (or the whole address; either works) and paste it below within about 30 seconds.",
+        "description": "Signing in directly didn't work, so finish signing in from your own browser instead.\n\n1. [Open Skylight sign-in]({auth_url}) in a new tab.\n2. Sign in with your Skylight email and password, including any verification code Skylight emails you.\n3. If you don't land on a page whose address contains `?code=…`, open the same sign-in link again. Now that you're signed in, it returns there immediately.\n4. Copy the value of `code` (or the whole address; either works) and paste it below within about 30 seconds. This is the code from the address bar, not a verification code Skylight emailed you.",
         "data": {
           "code": "Authorization code"
         }
@@ -26,8 +26,8 @@
     },
     "error": {
       "invalid_auth": "Wrong email or password. Check them in the Skylight app and try again.",
-      "code_rejected": "That code was rejected. Codes expire in about 30 seconds, so open the sign-in link again for a fresh one.",
-      "invalid_code": "That doesn't look like a Skylight authorization code. Paste the value of `code=` from the address bar (or the whole URL).",
+      "code_rejected": "That code was rejected. Codes expire in about 30 seconds, so open the sign-in link again for a fresh one. If you pasted a code Skylight emailed you, that was a verification code, not the authorization code: open the sign-in link and copy `code=` from the address bar.",
+      "invalid_code": "That doesn't look like a Skylight authorization code. Paste the value of `code=` from the address bar after opening the sign-in link (or the whole URL). It is not a verification code Skylight emailed you.",
       "cannot_connect": "Couldn't reach Skylight. Check Home Assistant's internet connection and try again.",
       "no_frames": "No Skylight frames were found on this account.",
       "wrong_account": "That account can't see the frame this entry is set up with. Sign in with the account that owns this frame."
@@ -385,6 +385,20 @@
         }
       }
     },
+    "delete_photo": {
+      "name": "Delete photo",
+      "description": "Permanently delete one uploaded photo or video from the frame. Find the message ID with the Get photos action, or in the id attribute of the latest-photo image entity. Like Upload media, this needs an administrator when a signed-in user runs it.",
+      "fields": {
+        "message_id": {
+          "name": "Message ID",
+          "description": "ID of the photo or video to delete, from the Get photos action."
+        },
+        "frame_id": {
+          "name": "Frame ID",
+          "description": "Target frame ID. Only required when multiple Skylight frames are configured. When omitted, the single configured frame is used."
+        }
+      }
+    },
     "delete_chore": {
       "name": "Delete chore",
       "description": "Permanently delete a chore, including every occurrence of a recurring chore. The only way to remove an up-for-grabs chore, which has no family member's to-do list to remove it from.",
@@ -509,7 +523,7 @@
         },
         "meal_category_id": {
           "name": "Meal slot ID",
-          "description": "Meal category ID (breakfast, lunch, dinner, snack) this recipe belongs to."
+          "description": "Meal category ID for the slot this recipe belongs to. IDs differ per account: each Breakfast/Lunch/Dinner/Snack sensor shows its own as `category_id`."
         },
         "frame_id": {
           "name": "Frame ID",
@@ -527,7 +541,7 @@
         },
         "meal_category_id": {
           "name": "Meal slot ID",
-          "description": "Meal category ID for the slot to fill."
+          "description": "Meal category ID for the slot to fill. IDs differ per account: each Breakfast/Lunch/Dinner/Snack sensor shows its own as `category_id`."
         },
         "recipe_id": {
           "name": "Recipe ID",
@@ -557,6 +571,20 @@
       "name": "Get calendars",
       "description": "List the calendars connected to the frame. Sync to calendar accepts the ones marked editable.",
       "fields": {
+        "frame_id": {
+          "name": "Frame ID",
+          "description": "Target frame ID. Only required when multiple Skylight frames are configured. When omitted, the single configured frame is used."
+        }
+      }
+    },
+    "get_photos": {
+      "name": "Get photos",
+      "description": "List the photos and videos on the frame with their IDs, newest first, to find the message ID for the Delete photo action. Returns data: photos (id, caption, created_at, asset_type, status, sender_id), count, and has_more, which means more may exist beyond the limit.",
+      "fields": {
+        "limit": {
+          "name": "Limit",
+          "description": "Maximum number of photos to return, between 1 and 100."
+        },
         "frame_id": {
           "name": "Frame ID",
           "description": "Target frame ID. Only required when multiple Skylight frames are configured. When omitted, the single configured frame is used."

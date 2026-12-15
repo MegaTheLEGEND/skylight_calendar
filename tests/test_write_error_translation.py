@@ -16,6 +16,7 @@ import unittest
 from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "custom_components/skylight"
@@ -373,6 +374,16 @@ class ListTodoWriteErrorTests(unittest.TestCase):
                       lambda: self.scope["async_create_todo_item"](
                           ent, NS(summary="Buy milk")),
                       None, "Skylight rejected the to-do item:")
+
+    def test_grocery_rename_sends_label_without_name(self):
+        ent = self._entity(None)
+        ent._api.update_list_item = AsyncMock()
+        ent.coordinator.async_request_refresh = AsyncMock()
+        item = NS(uid="u1", summary="Oat milk", status=None)
+        asyncio.run(self.scope["async_update_todo_item"](ent, item))
+        ent._api.update_list_item.assert_awaited_once_with(
+            "f1", "l1", "u1", {"label": "Oat milk"}
+        )
 
     def test_update_auth_error(self):
         ent = self._entity(test_auth())

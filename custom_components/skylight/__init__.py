@@ -223,12 +223,14 @@ SERVICE_DELETE_EVENT = "delete_event"
 SERVICE_GET_EVENTS = "get_events"
 SERVICE_GET_REWARDS = "get_rewards"
 SERVICE_GET_CALENDARS = "get_calendars"
+SERVICE_GET_PHOTOS = "get_photos"
 SERVICE_CREATE_CHORE = "create_chore"
 SERVICE_UPDATE_CHORE = "update_chore"
 SERVICE_COMPLETE_CHORE = "complete_chore"
 SERVICE_CREATE_TASK = "create_task"
 SERVICE_CREATE_LIST = "create_list"
 SERVICE_DELETE_LIST = "delete_list"
+SERVICE_DELETE_PHOTO = "delete_photo"
 SERVICE_DELETE_CHORE = "delete_chore"
 SERVICE_CREATE_REWARD = "create_reward"
 SERVICE_REDEEM_REWARD = "redeem_reward"
@@ -248,6 +250,13 @@ _ALLOWED_EXTS = {
 # Every service accepts an optional frame_id; it's only required when more than
 # one frame is configured.
 _FRAME_ID_FIELD = {vol.Optional("frame_id"): vol.All(str, vol.Length(min=1))}
+# Record ids that end up in a request path: opaque tokens of letters, digits,
+# "-" and "_" — Skylight's numeric ids, and the digit-dash chore occurrence
+# ids such as 12345-2026-11-11-1400. Anything else — "../x", "a/b", "a?b" —
+# is refused here with a validation error; api._id refuses it again at the
+# client boundary. (frame_id is an entry selector, resolved by _resolve_entry,
+# not one of these.)
+_ID = vol.All(cv.string, vol.Match(r"[A-Za-z0-9_-]+\Z"))
 _SUMMARY = vol.All(str, vol.Length(min=1))
 _POINTS = vol.All(vol.Coerce(int), vol.Range(min=0))
 
@@ -283,7 +292,7 @@ _EVENT_TIME = vol.Any(cv.date, cv.datetime)  # cv.date first; see CREATE_EVENT_S
 
 UPDATE_EVENT_SCHEMA = vol.Schema(
     {
-        vol.Required("event_id"): vol.All(cv.string, vol.Length(min=1)),
+        vol.Required("event_id"): _ID,
         vol.Optional("summary"): _SUMMARY,
         vol.Optional("start"): _EVENT_TIME,
         vol.Optional("end"): _EVENT_TIME,
@@ -298,12 +307,19 @@ UPDATE_EVENT_SCHEMA = vol.Schema(
 
 DELETE_EVENT_SCHEMA = vol.Schema(
     {
-        vol.Required("event_id"): vol.All(cv.string, vol.Length(min=1)),
+        vol.Required("event_id"): _ID,
         **_FRAME_ID_FIELD,
     }
 )
 
 GET_CALENDARS_SCHEMA = vol.Schema({**_FRAME_ID_FIELD})
+
+GET_PHOTOS_SCHEMA = vol.Schema(
+    {
+        vol.Optional("limit", default=25): vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
+        **_FRAME_ID_FIELD,
+    }
+)
 
 GET_EVENTS_SCHEMA = vol.Schema(
     {
@@ -392,7 +408,7 @@ def _has_chore_metadata(data: dict) -> dict:
 UPDATE_CHORE_SCHEMA = vol.All(
     vol.Schema(
         {
-            vol.Required("chore_id"): cv.string,
+            vol.Required("chore_id"): _ID,
             vol.Optional("emoji"): vol.All(cv.string, vol.Length(min=1)),
             vol.Optional("reward_points"): _POINTS,
             **_FRAME_ID_FIELD,
@@ -422,7 +438,7 @@ def _has_completion_target(data: dict) -> dict:
 COMPLETE_CHORE_SCHEMA = vol.All(
     vol.Schema(
         {
-            vol.Required("chore_id"): cv.string,
+            vol.Required("chore_id"): _ID,
             vol.Optional("assignee"): vol.All(cv.string, vol.Length(min=1)),
             vol.Optional("category_id"): vol.All(cv.string, vol.Length(min=1)),
             vol.Optional("completed_on"): cv.date,
@@ -453,11 +469,15 @@ CREATE_LIST_SCHEMA = vol.Schema(
 )
 
 DELETE_LIST_SCHEMA = vol.Schema(
-    {vol.Required("list_id"): cv.string, **_FRAME_ID_FIELD}
+    {vol.Required("list_id"): _ID, **_FRAME_ID_FIELD}
+)
+
+DELETE_PHOTO_SCHEMA = vol.Schema(
+    {vol.Required("message_id"): _ID, **_FRAME_ID_FIELD}
 )
 
 DELETE_CHORE_SCHEMA = vol.Schema(
-    {vol.Required("chore_id"): cv.string, **_FRAME_ID_FIELD}
+    {vol.Required("chore_id"): _ID, **_FRAME_ID_FIELD}
 )
 
 CREATE_REWARD_SCHEMA = vol.Schema(
@@ -474,8 +494,8 @@ CREATE_REWARD_SCHEMA = vol.Schema(
 
 REDEEM_REWARD_SCHEMA = vol.Schema(
     {
-        vol.Required("reward_id"): cv.string,
-        vol.Optional("category_id"): cv.string,
+        vol.Required("reward_id"): _ID,
+        vol.Optional("category_id"): _ID,
         **_FRAME_ID_FIELD,
     }
 )
@@ -521,7 +541,7 @@ PLAN_MEAL_SCHEMA = vol.Schema(
 )
 
 ADD_RECIPE_TO_GROCERY_LIST_SCHEMA = vol.Schema(
-    {vol.Required("recipe_id"): cv.string, **_FRAME_ID_FIELD}
+    {vol.Required("recipe_id"): _ID, **_FRAME_ID_FIELD}
 )
 
 
@@ -917,6 +937,65 @@ async def _get_rewards(api: SkylightAPI, frame_id: str, data: Mapping[str, Any])
     return {"rewards": rewards}
 
 
+async def _get_photos(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> dict:
+    """List the frame's uploaded photos and videos with their IDs (read-only).
+
+    skylight.delete_photo needs the message ID of an upload, and the
+    latest-photo image entity shows only the newest one. The feed is paged
+    (``meta.next_page_token``), so pages are followed until ``limit`` is
+    reached. ``has_more`` means "more may exist": something was left on the
+    page where the limit hit, or the feed advertised a next page — that next
+    page may still hold no media. Items without an ``asset_type`` are not
+    media and are skipped, as are rows without a usable id. At most 50 pages
+    are read, so a server that keeps minting fresh page tokens cannot keep
+    this running.
+    """
+    limit = int(data.get("limit") or 25)
+    photos: list[dict] = []
+    has_more = False
+    token = "__START__"
+    seen_tokens: set[str] = set()
+    for _ in range(50):
+        seen_tokens.add(token)
+        resp = await api.get_messages(frame_id, token)
+        if not isinstance(resp, dict):
+            break
+        items = resp.get("data")
+        meta = resp.get("meta") if isinstance(resp.get("meta"), dict) else {}
+        if isinstance(items, list):
+            for item in items:
+                attrs = item.get("attributes") if isinstance(item, dict) else None
+                attrs = attrs if isinstance(attrs, dict) else {}
+                if not attrs.get("asset_type"):
+                    continue
+                photo_id = str(item.get("id") or attrs.get("id") or "")
+                if not photo_id:
+                    continue
+                if len(photos) >= limit:
+                    has_more = True
+                    break
+                photos.append(
+                    {
+                        "id": photo_id,
+                        "caption": attrs.get("caption"),
+                        "created_at": attrs.get("created_at"),
+                        "asset_type": attrs.get("asset_type"),
+                        "status": attrs.get("status"),
+                        "sender_id": attrs.get("sender_id"),
+                    }
+                )
+        if has_more or len(photos) >= limit:
+            has_more = has_more or bool(meta.get("has_next"))
+            break
+        token = meta.get("next_page_token")
+        token = token if isinstance(token, str) and token else ""
+        if not token or not meta.get("has_next") or token in seen_tokens:
+            break
+    else:
+        has_more = True  # hit the page cap: more may exist
+    return {"photos": photos, "count": len(photos), "has_more": has_more}
+
+
 async def _update_chore(
     api: SkylightAPI, frame_id: str, data: Mapping[str, Any]
 ) -> None:
@@ -1001,6 +1080,15 @@ async def _delete_list(api: SkylightAPI, frame_id: str, data: Mapping[str, Any])
     await api.delete_list(frame_id, data["list_id"])
 
 
+async def _delete_photo(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> None:
+    """Delete one uploaded photo or video from the frame.
+
+    The message_id comes from skylight.get_photos, or the id attribute of the
+    latest-photo image entity for the newest upload.
+    """
+    await api.delete_message(frame_id, data["message_id"])
+
+
 async def _delete_chore(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> None:
     """Delete a chore outright — the only supported way to remove an
     up-for-grabs chore, since it has no assignee and so never appears in a
@@ -1082,6 +1170,7 @@ _WRITE_SERVICES: tuple[tuple[str, vol.Schema, str, ServiceAction], ...] = (
     (SERVICE_CREATE_TASK, CREATE_TASK_SCHEMA, "sensor_coordinator", _create_task),
     (SERVICE_CREATE_LIST, CREATE_LIST_SCHEMA, "lists_coordinator", _create_list),
     (SERVICE_DELETE_LIST, DELETE_LIST_SCHEMA, "lists_coordinator", _delete_list),
+    (SERVICE_DELETE_PHOTO, DELETE_PHOTO_SCHEMA, "photos_coordinator", _delete_photo),
     (SERVICE_DELETE_CHORE, DELETE_CHORE_SCHEMA, "sensor_coordinator", _delete_chore),
     (SERVICE_CREATE_REWARD, CREATE_REWARD_SCHEMA, "sensor_coordinator", _create_reward),
     (SERVICE_REDEEM_REWARD, REDEEM_REWARD_SCHEMA, "sensor_coordinator", _redeem_reward),
@@ -1102,6 +1191,7 @@ _ALL_SERVICES = (
     SERVICE_GET_EVENTS,
     SERVICE_GET_REWARDS,
     SERVICE_GET_CALENDARS,
+    SERVICE_GET_PHOTOS,
     *(name for name, *_ in _WRITE_SERVICES),
 )
 
@@ -1113,7 +1203,9 @@ async def _async_authorize_frame_write(
 
     HA's generic service dispatch preserves user context but does not enforce
     entity permissions for domain services. Context-free trusted automations
-    retain their existing behavior. Media upload additionally needs an admin.
+    retain their existing behavior. Media upload and photo deletion — the two
+    surfaces that change what the family sees on the frame — additionally
+    need an admin.
     """
     if not call.context.user_id:
         return
@@ -1122,7 +1214,7 @@ async def _async_authorize_frame_write(
         raise UnknownUser(context=call.context)
     if not user.is_active:
         raise Unauthorized(context=call.context)
-    if call.service == SERVICE_UPLOAD_MEDIA:
+    if call.service in (SERVICE_UPLOAD_MEDIA, SERVICE_DELETE_PHOTO):
         if not user.is_admin:
             raise Unauthorized(context=call.context)
         return
@@ -1298,6 +1390,23 @@ def _async_register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(
         DOMAIN, SERVICE_GET_CALENDARS, _handle_get_calendars,
         schema=GET_CALENDARS_SCHEMA, supports_response=SupportsResponse.ONLY,
+    )
+
+    async def _handle_get_photos(call: ServiceCall) -> ServiceResponse:
+        entry_data = _resolve_entry(hass, call.data.get("frame_id"))
+        await _async_authorize_frame_write(hass, call, entry_data["frame_id"])
+        try:
+            return await _get_photos(entry_data["api"], entry_data["frame_id"], call.data)
+        except (SkylightAPIError, SkylightAuthError) as err:
+            raise_write_error(
+                err,
+                auth_action="fetching photos",
+                api_message=f"Skylight rejected {DOMAIN}.get_photos: {err}",
+            )
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_GET_PHOTOS, _handle_get_photos,
+        schema=GET_PHOTOS_SCHEMA, supports_response=SupportsResponse.ONLY,
     )
 
 

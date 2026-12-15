@@ -18,7 +18,7 @@ It talks to Skylight's cloud service, so it works with any Home Assistant instal
 - [Actions](#actions) · [Chores](#working-with-chores) · [Photos](#uploading-photos-and-videos) · [Calendar events](#creating-calendar-events)
 - [Troubleshooting](#troubleshooting)
 - [Upgrading](#upgrading)
-- [Development and tests](#development-and-tests)
+- [Development and tests](#development-and-tests) · [Design standard](#design-standard)
 
 ---
 
@@ -118,7 +118,7 @@ To update a manual install later, replace the `skylight` folder with the new one
 
 **How sign-in works.** Home Assistant signs in on Skylight's own sign-in page for you, over HTTPS, the same way your browser would, and links the account with OAuth2 (authorization code with PKCE). Your password is used once and isn't stored; Home Assistant keeps only the email (to fill it in next time) and a refresh token, which it renews automatically. You won't need to sign in again unless you sign out of Skylight everywhere or revoke access.
 
-If Skylight changes its sign-in page and direct sign-in stops working, setup switches to signing in from your browser instead: open the link it shows, sign in, then copy the `code` from the address bar of the page you land on (or the whole address) and paste it into Home Assistant within about 30 seconds.
+If Skylight changes its sign-in page and direct sign-in stops working, setup switches to signing in from your browser instead: open the link it shows, sign in, then copy the `code` from the address bar of the page you land on (or the whole address) and paste it into Home Assistant within about 30 seconds. If you use two-factor authentication, finish the emailed verification code and reach your Skylight dashboard first, then open the link again: it returns the `code` immediately. The `code` is the one in the address bar, not the verification code Skylight emails.
 
 ### Polling intervals
 
@@ -143,13 +143,15 @@ Saving reloads the integration. Frame settings and connected-calendar lists are 
 | `calendar` | One combined calendar, plus one per Skylight source calendar | Polls 14 days back to 60 days ahead; a calendar view outside that range is fetched from Skylight when you open it (and falls back to the polled events if that fetch fails). `calendar.get_events` works. Create events on the combined calendar; edit and delete them on any writable source calendar. |
 | `todo` | One per Skylight list (Grocery, To-Do, custom lists), plus one chore list per family member | Add, rename, complete and delete. A chore added to a person's list is assigned to them, and its due date sets the chore's day. |
 | `sensor` | See [Sensors](#sensors) | Full details are in each sensor's attributes, for dashboards and automations. |
-| `switch` | Sleep mode, night light, show captions, show heart, blur effect, start sound, side by side | Changes the frame directly. |
+| `switch` | Sleeping, sleep mode, night light, show captions, show heart, blur effect, start sound, side by side | Changes the frame directly. **Sleeping** is the app's "Sleep now" and wake; the rest are settings. |
 | `number` | Brightness (0–255), slideshow speed (0–240 s), night light brightness, sleep sound volume | Changes the frame directly. |
 | `time` | Sleeps at, wakes at | The frame's sleep schedule. |
-| `binary_sensor` | Screen asleep, activated | Read-only. *Screen asleep* is whether the display is off right now; the *sleep mode* switch is whether the schedule is on. |
+| `binary_sensor` | Screen asleep (deprecated), activated | Read-only. *Screen asleep* is whether the display is off right now — the same state as the **Sleeping** switch, which can also act on it, so it stays only for existing automations and will be removed in a future release. The *sleep mode* switch is whether the schedule is on. |
 | `image` | Latest frame photo | |
 
 Entities are only created for settings your frame reports. What Skylight reports varies by hardware, and a missing setting means "not supported on this frame" rather than "off". `sleep_mode`, `nightlight_color`, `sleep_sound` and `slideshow_style` are read-only diagnostic sensors instead of drop-down controls: only one value of each has ever been seen, and a guessed list of options would give controls that fail.
+
+**Sleeping** (`switch.<frame>_sleeping`) is the app's "Sleep now" and wake. It is separate from **Sleep mode**, which arms the schedule: turn Sleeping on and the screen sleeps now, turn it off and it wakes. The switch shows the frame's own state, so a natural wake — the schedule reaching *wakes at*, or someone tapping the frame — shows up as the switch turning off on its own within the Frame settings poll (10 minutes by default). Automations should call `switch.turn_on` and `switch.turn_off`, which always act; `switch.toggle` decides from the last polled state and can be one poll behind after a natural wake.
 
 ### Sensors
 
@@ -161,7 +163,7 @@ Entity IDs are built from your frame's name and each family member's name. The e
 | `sensor.<person>_chores_today` | Number of chores for that person | Same `chores[]` as above, for that person only |
 | `sensor.<frame>_meals_today` | Number of meals | `meals[]` (id, summary, category, recipe_title, recipe_description, note, recurrence_rrule, instances) and `by_slot` |
 | `sensor.<frame>_all_meals` | Number of meals this week | `meals[]` (same fields as `meals_today` plus `dates[]`, the in-window occurrence dates) and `by_slot`, `by_date` |
-| `sensor.<frame>_breakfast_today`, `_lunch_today`, `_dinner_today`, `_snack_today` | Meal names separated by commas, or `none` | Full details in `meals[]` |
+| `sensor.<frame>_breakfast_today`, `_lunch_today`, `_dinner_today`, `_snack_today` | Meal names separated by commas, or `none` | `category_id` (this slot's ID on your frame — what `meal_category_id` wants in `plan_meal` and `create_recipe`; IDs differ per account) and full details in `meals[]` |
 | `sensor.<person>_stars` | Current star balance | One per family member |
 | `sensor.<frame>_task_box` | Number of items | `items[]`: reusable chore templates the frame picks from when adding a chore (summary, emoji, reward_points, routine) |
 | `image.<frame>_latest_photo` | Most recent photo | Skylight only returns photos sent by the account you signed in with, not photos other people sent to the same frame. |
@@ -322,6 +324,20 @@ actions:
       message: "🎉 Sam just passed 100 stars!"
 ```
 
+**Sleep the frame when the alarm is armed** (and the mirror image — `switch.turn_off` on `to: disarmed` — wakes it):
+
+```yaml
+alias: Frame sleeps when we leave
+triggers:
+  - trigger: state
+    entity_id: alarm_control_panel.home
+    to: armed_away
+actions:
+  - action: switch.turn_on
+    target:
+      entity_id: switch.kitchen_sleeping
+```
+
 **Dinner reminder with the dish name:**
 
 ```yaml
@@ -364,6 +380,7 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 | `skylight.upload_media` | Send a photo or short video to the frame. See [Uploading photos and videos](#uploading-photos-and-videos). |
 | `skylight.create_event` | Add a calendar event, optionally for one or more family members. `calendar` puts it on a connected calendar instead of the frame's own. See [Creating calendar events](#creating-calendar-events). |
 | `skylight.get_calendars` | List the calendars connected to the frame (name, account, IDs and whether each is editable), for the `calendar` field. Returns data. |
+| `skylight.get_photos` | List the photos and videos on the frame with their IDs, newest first, to find the `message_id` for `delete_photo`. Returns data. |
 | `skylight.get_events` | List events with their IDs and family members. Returns data. |
 | `skylight.update_event` | Change an event's title, time, notes, place or family members. |
 | `skylight.delete_event` | Permanently delete one event. |
@@ -374,6 +391,7 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 | `skylight.create_task` | Add an unscheduled item to the Task Box. |
 | `skylight.create_list` | Create a shopping or to-do list. |
 | `skylight.delete_list` | Permanently delete a list and its items. |
+| `skylight.delete_photo` | Permanently delete one uploaded photo or video from the frame. |
 | `skylight.create_reward` | Add a reward that can be bought with stars. Skylight stores one reward per family member, so this creates one per ID given. |
 | `skylight.get_rewards` | List rewards with their IDs, star cost and family member, to find the `reward_id` and `category_id` for `redeem_reward`. Returns data. |
 | `skylight.redeem_reward` | Spend a family member's stars on a reward. |
@@ -383,16 +401,16 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 | `skylight.plan_meal` | Put a recipe in a meal slot on a given day. |
 | `skylight.add_recipe_to_grocery_list` | Add a recipe's ingredients to the default grocery list. |
 
-**Who can run them.** When a signed-in Home Assistant user runs an action (from Developer Tools, a dashboard button and so on), that user needs control of the frame's calendar entity, and `upload_media` also needs an administrator. Calls with no user attached, such as most automations, are allowed.
+**Who can run them.** When a signed-in Home Assistant user runs an action (from Developer Tools, a dashboard button and so on), that user needs control of the frame's calendar entity, and `upload_media` and `delete_photo` also need an administrator. Calls with no user attached, such as most automations, are allowed.
 
-**Finding IDs.** Family member `category_id`s, meal slot `meal_category_id`s and `recipe_id`s are in the sensor attributes above. For example, `sensor.<frame>_chores_today` lists each chore's `assignee_id`, and `sensor.<frame>_meals_today` shows each meal's recipe and slot. A list's `list_id` is the last part of the matching todo entity's unique ID.
+**Finding IDs.** Family member `category_id`s, meal slot `meal_category_id`s and `recipe_id`s are in the sensor attributes above. For example, `sensor.<frame>_chores_today` lists each chore's `assignee_id`, and `sensor.<frame>_meals_today` shows each meal's recipe and slot. Meal slot IDs differ per account, so don't copy one from another household: each Breakfast/Lunch/Dinner/Snack sensor shows its own as `category_id`. A list's `list_id` is the last part of the matching todo entity's unique ID. A photo or video's `message_id` comes from `skylight.get_photos`, or the `id` attribute of `image.<frame>_latest_photo` for the newest one.
 
 ```yaml
 # Plan Tuesday's dinner and send the ingredients to the grocery list
 - action: skylight.plan_meal
   data:
     date: "2026-09-01"
-    meal_category_id: "9115872"
+    meal_category_id: "1234567"   # your frame's Dinner slot — the Dinner sensor's category_id
     recipe_id: "1234567"
 - action: skylight.add_recipe_to_grocery_list
   data:
@@ -532,6 +550,16 @@ Captions only appear on frames with Skylight Plus. Free accounts accept the capt
 
 After an upload, `image.<frame>_latest_photo` refreshes within a few seconds instead of waiting for the next photo poll.
 
+**Delete an uploaded photo or video.** `skylight.get_photos` lists what is on the frame, newest first — the same order the latest-photo entity uses — with each item's `id` (plus caption, date and whether it is a photo or video); the newest is also the `id` attribute of `image.<frame>_latest_photo` (the two differ only if the feed ever leads with a non-media message, which `get_photos` skips). It returns `photos` (one row per item: `id`, `caption`, `created_at`, `asset_type`, `status`, `sender_id`), `count`, and `has_more`, which means more may exist beyond the `limit` (1–100, default 25). `skylight.delete_photo` removes one for good; like `upload_media`, a signed-in user needs to be an administrator. For a doorbell snapshot that should not stay on the frame all day:
+
+```yaml
+- action: skylight.get_photos
+  response_variable: photos
+- action: skylight.delete_photo
+  data:
+    message_id: "{{ photos.photos[0].id }}"
+```
+
 ---
 
 ## Creating calendar events
@@ -665,6 +693,12 @@ python -m unittest discover -s tests -v
 ```
 
 The tests check the code against Skylight's behavior as recorded from the Skylight apps. They don't replace trying a change on a real frame.
+
+---
+
+## Design standard
+
+Whether something new becomes a sensor, a switch, a button or a service is decided by one set of rules, so the integration stays consistent as it grows: [docs/design.md](docs/design.md). The short version: state you only observe is a sensor; a setting you can change is a control entity (number, select, time or switch); a momentary action with no state of its own is a button; a query with a range or filter is a service that returns a response, like `calendar.get_events`; everything else — an action on something that isn't an entity — is a service. New surfaces, and changes to existing ones, follow that page.
 
 ---
 

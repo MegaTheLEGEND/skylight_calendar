@@ -318,6 +318,7 @@ class SkylightSensorCoordinator(DataUpdateCoordinator):
             "chores": None,
             "meals": None,
             "meals_included": [],
+            "meal_categories": None,
             "reward_points": None,
             "categories": None,
             "task_box": None,
@@ -353,6 +354,17 @@ class SkylightSensorCoordinator(DataUpdateCoordinator):
                 raise ConfigEntryAuthFailed(f"Auth failed: {err}") from err
             except SkylightAPIError as err:
                 _LOGGER.debug("meals fetch failed: %s", err)
+            # The slots come from the frame: Skylight assigns different meal
+            # category IDs per account, so hardcoded ones would leave every
+            # slot sensor empty on any other household.
+            try:
+                result["meal_categories"] = await self.api.get_meal_categories(
+                    self.frame_id
+                )
+            except SkylightAuthError as err:
+                raise ConfigEntryAuthFailed(f"Auth failed: {err}") from err
+            except SkylightAPIError as err:
+                _LOGGER.debug("meal categories fetch failed: %s", err)
         if self._enabled("rewards"):
             try:
                 result["reward_points"] = await self.api.get_reward_points(self.frame_id)

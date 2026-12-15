@@ -1,0 +1,170 @@
+"""Regression tests for the second HACS default review round (#15502).
+
+1. Meal slots come from the frame: Skylight assigns different category IDs per
+   account, so hardcoded ones left the slot sensors empty on any other household.
+2. The latest photo re-renders when a new photo arrives: HA's ImageEntity serves
+   cached bytes forever unless the cache is cleared when the URL changes.
+3. A partial OAuth token response never puts a token in an exception message.
+
+Run: python -m unittest discover -s tests -v
+"""
+from __future__ import annotations
+
+import ast
+import importlib.util
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+ROOT = Path(__file__).resolve().parents[1]
+PKG = ROOT / "custom_components/skylight"
+
+
+def load_const():
+    spec = importlib.util.spec_from_file_location("skylight_const_r2", PKG / "const.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_functions(path: Path, names: set[str], scope: dict) -> dict:
+    """Exec the named top-level functions (or methods, by name) from ``path``."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name in names:
+            code = compile(ast.Module(body=[node], type_ignores=[]), path.name, "exec")
+            exec(code, scope)
+            found.add(node.name)
+    assert found == names, f"missing from {path.name}: {sorted(names - found)}"
+    return scope
+
+
+def other_account_categories() -> dict:
+    """The shape ``get_meal_categories`` returns — IDs from a different account."""
+    return {
+        "data": [
+            {"id": "7000003", "type": "meal_category",
+             "attributes": {"label": "Dinner", "position": 2}},
+            {"id": "7000001", "type": "meal_category",
+             "attributes": {"label": "Breakfast", "position": 0}},
+            {"id": "7000002", "type": "meal_category",
+             "attributes": {"label": "Lunch", "position": 1}},
+        ]
+    }
+
+
+class MealSlotsTests(unittest.TestCase):
+    def setUp(self):
+        const = load_const()
+        self.scope = load_functions(
+            PKG / "sensor.py",
+            {"_meal_slots", "_meal_slot_names", "_enrich_meal", "_meal_when"},
+            {"MEAL_CATEGORY_NAMES": const.MEAL_CATEGORY_NAMES},
+        )
+
+    def test_slots_come_from_the_frame_with_its_own_ids(self):
+        slots = self.scope["_meal_slots"]({"meal_categories": other_account_categories()})
+        # Ordered by the frame's position, not by ID or by our constants.
+        self.assertEqual(
+            slots, [("7000001", "Breakfast"), ("7000002", "Lunch"), ("7000003", "Dinner")]
+        )
+        self.assertEqual(self.scope["_meal_slot_names"]({"meal_categories": other_account_categories()})["7000003"], "Dinner")
+
+    def test_falls_back_to_well_known_ids_only_without_a_frame_list(self):
+        const_names = list(self.scope["MEAL_CATEGORY_NAMES"].items())
+        for data in ({}, {"meal_categories": None}, {"meal_categories": {"data": []}},
+                     {"meal_categories": {"data": [{"id": "", "attributes": {"label": "X"}}]}}):
+            with self.subTest(data=data):
+                self.assertEqual(self.scope["_meal_slots"](data), const_names)
+
+    def test_meal_category_resolves_through_the_frame_slots(self):
+        enrich = self.scope["_enrich_meal"]
+        meal = {"id": "1", "attributes": {"summary": "Tacos"},
+                "relationships": {"meal_category": {"data": {"id": "7000003"}}}}
+        names = self.scope["_meal_slot_names"]({"meal_categories": other_account_categories()})
+        self.assertEqual(enrich(meal, {}, {}, names)["category"], "Dinner")
+        # Without the frame's list the same meal can only be "Other" — the bug.
+        self.assertEqual(enrich(meal, {}, {})["category"], "Other")
+
+
+class LatestPhotoCacheTests(unittest.TestCase):
+    """`_sync_url` must clear HA's `_cached_image` whenever the photo changes."""
+
+    def setUp(self):
+        self.scope = load_functions(
+            PKG / "image.py", {"_sync_url"}, {"dt_util": NS(utcnow=lambda: "NOW")}
+        )
+        self.sync = self.scope["_sync_url"]
+
+    def entity(self, items, current_url=None, cached="CACHED-BYTES"):
+        return NS(
+            _latest=lambda: (items[0] if items else None),
+            _attr_image_url=None,
+            _current_url=current_url,
+            _cached_image=cached,
+        )
+
+    def test_new_photo_clears_the_cache(self):
+        ent = self.entity([{"attributes": {"asset_url": "https://x/2.jpg"}}], current_url="https://x/1.jpg")
+        self.sync(ent)
+        self.assertIsNone(ent._cached_image)
+        self.assertEqual(ent._attr_image_url, "https://x/2.jpg")
+        self.assertEqual(ent._attr_image_last_updated, "NOW")
+
+    def test_unchanged_photo_keeps_the_cache(self):
+        # Same URL: no needless re-download of bytes HA already holds.
+        ent = self.entity([{"attributes": {"asset_url": "https://x/1.jpg"}}], current_url="https://x/1.jpg")
+        self.sync(ent)
+        self.assertEqual(ent._cached_image, "CACHED-BYTES")
+        self.assertEqual(ent._attr_image_url, "https://x/1.jpg")
+
+    def test_photo_removed_clears_the_cache(self):
+        ent = self.entity([], current_url="https://x/1.jpg")
+        self.sync(ent)
+        self.assertIsNone(ent._cached_image)
+        self.assertIsNone(ent._attr_image_url)
+
+
+class TokenRedactionTests(unittest.TestCase):
+    def test_no_token_response_is_embedded_in_exception_text(self):
+        src = (PKG / "api.py").read_text(encoding="utf-8")
+        self.assertNotIn("{data}", src)
+        self.assertEqual(src.count("(keys: {sorted(data)"), 3)
+
+    def test_token_values_never_reach_config_flow_logs(self):
+        # The config flow logs the exception text verbatim, so keeping tokens
+        # out of the messages (above) is what keeps them out of the log.
+        self.assertIn("_LOGGER.warning(\"OAuth code exchange failed: %s\", err)", (PKG / "config_flow.py").read_text(encoding="utf-8"))
+
+
+class SlotIdDocsTests(unittest.TestCase):
+    def test_slot_sensor_exposes_its_category_id(self):
+        self.assertIn('"category_id": self._category_id', (PKG / "sensor.py").read_text(encoding="utf-8"))
+
+    def test_examples_no_longer_cite_one_accounts_ids(self):
+        services = (PKG / "services.yaml").read_text(encoding="utf-8")
+        self.assertNotIn("9115870", services)
+        self.assertNotIn("9115872", services)
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn('meal_category_id: "9115872"', readme)
+        self.assertIn("IDs differ per account", readme)
+
+    def test_id_examples_use_the_placeholder_convention(self):
+        # Record IDs (frames, members, slots, recipes) are per-account values;
+        # examples must never carry a real one from any household.
+        import yaml
+        services = yaml.safe_load((PKG / "services.yaml").read_text(encoding="utf-8"))
+        offenders = []
+        for service, spec in services.items():
+            for field, fspec in (spec.get("fields") or {}).items():
+                if not str(field).endswith("_id") or not isinstance(fspec, dict):
+                    continue
+                example = fspec.get("example")
+                if isinstance(example, str) and example.isdigit() and example != "1234567":
+                    offenders.append(f"{service}.{field}={example}")
+        self.assertEqual(offenders, [], f"non-placeholder ID example(s): {offenders}")
+
+
+if __name__ == "__main__":
+    unittest.main()

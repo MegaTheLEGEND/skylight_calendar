@@ -25,7 +25,7 @@ upload_media:
       description: >-
         Target frame ID. Only required when multiple Skylight frames are
         configured. When omitted, the single configured frame is used.
-      example: "5377413"
+      example: "1234567"
       selector:
         text: {}
 
@@ -100,7 +100,7 @@ create_event:
       description: >-
         Target frame ID. Only required when multiple Skylight frames are
         configured. When omitted, the single configured frame is used.
-      example: "5377413"
+      example: "1234567"
       selector:
         text: {}
 
@@ -114,7 +114,7 @@ update_event:
       description: >-
         The event's ID from skylight.get_events. calendar.get_events doesn't return it.
       required: true
-      example: "15362670160"
+      example: "1234567"
       selector:
         text: {}
     summary:
@@ -179,7 +179,7 @@ delete_event:
       description: >-
         The event's ID from skylight.get_events. calendar.get_events doesn't return it.
       required: true
-      example: "15362670160"
+      example: "1234567"
       selector:
         text: {}
     frame_id:
@@ -356,7 +356,7 @@ update_chore:
       name: Chore series ID
       description: Bare numeric series ID, without an occurrence date suffix.
       required: true
-      example: "12345"
+      example: "1234567"
       selector:
         text: {}
     emoji:
@@ -400,7 +400,7 @@ complete_chore:
     category_id:
       name: Family member ID
       description: Existing linked family member on this frame; alternative to a name.
-      example: "67890"
+      example: "1234567"
       selector:
         text: {}
     completed_on:
@@ -488,6 +488,23 @@ delete_list:
         text: {}
     frame_id: *frame_id
 
+delete_photo:
+  name: Delete photo
+  description: >-
+    Permanently delete one uploaded photo or video from the frame. Find the
+    message ID with the Get photos action, or in the id attribute of the
+    latest-photo image entity. Like Upload media, this needs an administrator
+    when a signed-in user runs it.
+  fields:
+    message_id:
+      name: Message ID
+      description: ID of the photo or video to delete, from the Get photos action.
+      required: true
+      example: "1234567"
+      selector:
+        text: {}
+    frame_id: *frame_id
+
 delete_chore:
   name: Delete chore
   description: >-
@@ -501,7 +518,7 @@ delete_chore:
         ID from a chores sensor. An occurrence ID such as 12345-2026-11-04
         deletes its whole series.
       required: true
-      example: "12345"
+      example: "1234567"
       selector:
         text: {}
     frame_id: *frame_id
@@ -565,7 +582,7 @@ redeem_reward:
     category_id:
       name: Family member ID
       description: Category ID of the member spending the points.
-      example: "9115870"
+      example: "1234567"
       selector:
         text: {}
     frame_id: *frame_id
@@ -652,9 +669,10 @@ create_recipe:
     meal_category_id:
       name: Meal slot ID
       description: >-
-        Meal category ID (breakfast, lunch, dinner, snack) this recipe belongs
-        to.
-      example: "9115872"
+        Meal category ID for the slot this recipe belongs to. IDs differ per
+        account: each Breakfast/Lunch/Dinner/Snack sensor shows its own as
+        `category_id`.
+      example: "1234567"
       selector:
         text: {}
     frame_id: *frame_id
@@ -672,9 +690,11 @@ plan_meal:
         date: {}
     meal_category_id:
       name: Meal slot ID
-      description: Meal category ID for the slot to fill.
+      description: >-
+        Meal category ID for the slot to fill. IDs differ per account: each
+        Breakfast/Lunch/Dinner/Snack sensor shows its own as `category_id`.
       required: true
-      example: "9115872"
+      example: "1234567"
       selector:
         text: {}
     recipe_id:
@@ -705,6 +725,31 @@ get_calendars:
     List the calendars connected to the frame. Sync to calendar accepts the
     ones marked editable.
   fields:
+    frame_id:
+      name: Frame ID
+      description: >-
+        Target frame ID. Only required when multiple Skylight frames are
+        configured. When omitted, the single configured frame is used.
+      selector:
+        text: {}
+
+get_photos:
+  name: Get photos
+  description: >-
+    List the photos and videos on the frame with their IDs, newest first, to
+    find the message ID for the Delete photo action. Returns data: photos
+    (id, caption, created_at, asset_type, status, sender_id), count, and
+    has_more, which means more may exist beyond the limit.
+  fields:
+    limit:
+      name: Limit
+      description: Maximum number of photos to return, between 1 and 100.
+      default: 25
+      example: 25
+      selector:
+        number:
+          min: 1
+          max: 100
     frame_id:
       name: Frame ID
       description: >-

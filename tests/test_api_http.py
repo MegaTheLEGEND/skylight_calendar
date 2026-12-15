@@ -11,10 +11,10 @@ Run from the repository root: python -m unittest discover -s tests -v
 from __future__ import annotations
 
 import importlib.util
-from pathlib import Path
 import sys
 import types
 import unittest
+from pathlib import Path
 
 try:
     from aiohttp import ClientSession, web
@@ -76,10 +76,52 @@ def fake_skylight(log):
         log.append((request.method, request.path, None, request.headers.get("Authorization")))
         return web.Response(status=204)
 
+    async def device_action(request):
+        # The app's "Sleep now" / wake: POST …/devices/{id}/start_sleep|end_sleep
+        # with no body at all (Skylight 2.36.0, updateDeviceSleep). The live
+        # response shape is not yet verified, so the "silent" device answers
+        # like an endpoint that returns nothing.
+        raw = await request.text()
+        log.append((request.method, request.path, raw, request.headers.get("Authorization")))
+        if request.match_info["device"] == "silent":
+            return web.Response(status=204)
+        return web.json_response({"data": {"id": request.match_info["device"],
+                                           "attributes": {"currently_sleeping": True}}})
+
+    async def delete_message(request):
+        # The website's delete for an uploaded photo (captured 2026-12-14):
+        # DELETE on the message resource. "gone" answers like an endpoint
+        # that returns nothing.
+        log.append((request.method, request.path, None, request.headers.get("Authorization")))
+        if request.match_info["id"] == "gone":
+            return web.Response(status=204)
+        return web.json_response({})
+
+    def photo(message_id, caption, asset_type="photo"):
+        return {"id": message_id, "type": "message_status",
+                "attributes": {"id": message_id, "caption": caption, "asset_type": asset_type,
+                               "status": "downloaded", "sender_id": "1234567",
+                               "created_at": "2026-12-14T16:08:56.283Z"}}
+
+    async def messages(request):
+        # The photo feed, shaped like the live one: items under "data",
+        # paging under "meta" (has_next / next_page_token).
+        token = request.query.get("page_token")
+        log.append((request.method, request.path, request.query, request.headers.get("Authorization")))
+        if token == "t2":
+            return web.json_response({"data": [photo("3333333", "third")],
+                                      "meta": {"has_next": False, "current_page_token": token}})
+        return web.json_response({"data": [photo("1111111", "REPRO cache test"), photo("2222222", "clip", "video")],
+                                  "meta": {"has_next": True, "next_page_token": "t2",
+                                           "current_page_token": "__START__"}})
+
     app = web.Application()
     app.router.add_put("/api/frames/{frame}/chores/{chore}/completions", completions)
     app.router.add_put("/api/frames/{frame}/chores/{chore}", update)
     app.router.add_delete("/api/frames/{frame}/chores/{chore}", delete)
+    app.router.add_post("/api/frames/{frame}/devices/{device}/{action}", device_action)
+    app.router.add_delete("/api/frames/{frame}/messages/{id}", delete_message)
+    app.router.add_get("/api/frames/{frame}/messages", messages)
     return app
 
 
@@ -147,6 +189,99 @@ class ApiHttpTests(unittest.IsolatedAsyncioTestCase):
     async def test_delete_uses_series_id(self):
         await self.api.delete_chore("f1", self.split(f"{TIMED}-2026-11-11-1400").series)
         self.assertEqual(self.log[0][:2], ("DELETE", f"/api/frames/f1/chores/{TIMED}"))
+
+    async def test_a_traversal_id_never_becomes_a_request(self):
+        # yarl resolves ".." in a path, so "../chores/1" as a list id used to
+        # turn DELETE …/lists/../chores/1 into a delete on the chore route.
+        for bad in ("../chores/1", "../../../frames/other/calendar_events/1", "..", "1?x=1"):
+            with self.subTest(id=bad), self.assertRaises(self.mod.SkylightAPIError) as ctx:
+                await self.api.delete_list("f1", bad)
+            self.assertIn("not an identifier", str(ctx.exception))
+        self.assertEqual(self.log, [])
+
+    async def test_a_traversal_event_id_never_becomes_a_request(self):
+        with self.assertRaises(self.mod.SkylightAPIError):
+            await self.api.delete_calendar_event("f1", "../../../frames/other/calendar_events/1")
+        self.assertEqual(self.log, [])
+
+    async def test_the_request_boundary_refuses_any_unsafe_path(self):
+        # The check that cannot be bypassed by how a caller assembled the
+        # string: whatever reaches _request must be /api/ + id-safe segments.
+        for bad in ("/api/frames/f1/lists/../chores/1", "/api/frames/f1/lists?x=1",
+                    "/api/frames/f1/lists#f", "/api/frames/f1//lists", "/api/frames/f1/lists/",
+                    "/api/frames/../../other", "/auth/session", "/api/frames/f1/lists/a.b"):
+            with self.subTest(path=bad), self.assertRaises(self.mod.SkylightAPIError) as ctx:
+                await self.api._request("DELETE", bad)
+            self.assertIn("id-safe segments", str(ctx.exception))
+        self.assertEqual(self.log, [])
+
+    async def test_an_id_smuggled_in_through_an_alias_is_still_refused(self):
+        # The static guard cannot see aliases; the boundary can. This is the
+        # reviewer's end-to-end mutant: the alias hides an id from the AST
+        # check, and the request must still never leave.
+        lid = "../chores/1"
+        path = f"/api/frames/{self.mod._id('f1')}/lists/{lid}"
+        with self.assertRaises(self.mod.SkylightAPIError):
+            await self.api._request("DELETE", path)
+        self.assertEqual(self.log, [])
+
+    async def test_every_real_path_shape_passes_the_boundary(self):
+        # The check must not reject any legitimate path the client builds.
+        for good in ("/api/frames/f1", "/api/frames/f1/devices", "/api/frames/f1/chores/create_multiple",
+                     "/api/frames/f1/meals/recipes/12345-2026-11-11-1400/add_to_grocery_list"):
+            with self.subTest(path=good):
+                self.assertIsNotNone(self.mod._PATH_RE.fullmatch(good))
+
+    async def test_real_paths_reach_the_server_through_the_boundary(self):
+        # Beyond the regex: the boundary itself admits real path shapes. The
+        # fake server has no such POST routes, so a 404 or 405 proves the
+        # request went out — the boundary would have refused with a different
+        # message and no request.
+        for good in ("/api/frames/f1/lists", "/api/frames/f1/chores/create_multiple",
+                     "/api/frames/f1/meals/recipes/12345-2026-11-11-1400/add_to_grocery_list"):
+            with self.subTest(path=good), self.assertRaises(self.mod.SkylightAPIError) as ctx:
+                await self.api._request("POST", good)
+            self.assertRegex(str(ctx.exception), r"→ 4\d\d:")
+
+    async def test_delete_photo_deletes_the_message_resource(self):
+        await self.api.delete_message("f1", "1111111")
+        self.assertEqual(self.log[0][:3], ("DELETE", "/api/frames/f1/messages/1111111", None))
+        self.assertEqual(self.log[0][3], "Bearer access")
+
+    async def test_delete_tolerates_an_empty_response(self):
+        # Like delete_list / delete_chore: no payload is expected back.
+        self.assertIsNone(await self.api.delete_message("f1", "gone"))
+
+    async def test_a_traversal_message_id_never_becomes_a_request(self):
+        with self.assertRaises(self.mod.SkylightAPIError) as ctx:
+            await self.api.delete_message("f1", "../../frames/other/messages/1")
+        self.assertIn("not an identifier", str(ctx.exception))
+        self.assertEqual(self.log, [])
+
+    async def test_messages_feed_starts_at_the_first_page(self):
+        resp = await self.api.get_messages("f1")
+        self.assertEqual(self.log[0][:2], ("GET", "/api/frames/f1/messages"))
+        self.assertEqual(self.log[0][2], {"page_token": "__START__"})
+        self.assertEqual([item["id"] for item in resp["data"]], ["1111111", "2222222"])
+        self.assertEqual(resp["meta"]["next_page_token"], "t2")
+
+    async def test_messages_feed_follows_the_page_token(self):
+        resp = await self.api.get_messages("f1", "t2")
+        self.assertEqual(self.log[0][2], {"page_token": "t2"})
+        self.assertEqual([item["id"] for item in resp["data"]], ["3333333"])
+        self.assertFalse(resp["meta"]["has_next"])
+
+    async def test_sleep_now_is_a_bodyless_post_to_start_sleep(self):
+        await self.api.set_device_sleeping("f1", "d1", True)
+        self.assertEqual(self.log[0][:3], ("POST", "/api/frames/f1/devices/d1/start_sleep", ""))
+        self.assertEqual(self.log[0][3], "Bearer access")
+
+    async def test_wake_is_a_bodyless_post_to_end_sleep(self):
+        await self.api.set_device_sleeping("f1", "d1", False)
+        self.assertEqual(self.log[0][:3], ("POST", "/api/frames/f1/devices/d1/end_sleep", ""))
+
+    async def test_an_empty_response_does_not_raise(self):
+        self.assertEqual(await self.api.set_device_sleeping("f1", "silent", True), {})
 
 
 if __name__ == "__main__":
