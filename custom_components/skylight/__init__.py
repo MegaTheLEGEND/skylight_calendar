@@ -246,6 +246,11 @@ _ALLOWED_EXTS = {
 # Every service accepts an optional frame_id; it's only required when more than
 # one frame is configured.
 _FRAME_ID_FIELD = {vol.Optional("frame_id"): vol.All(str, vol.Length(min=1))}
+# Record ids that end up in a request path: opaque tokens of letters, digits,
+# "-" and "_" (frame ids, message ids, the digit-dash chore occurrence ids).
+# Anything else — "../x", "a/b", "a?b" — is refused here with a validation
+# error; api._id refuses it again at the client boundary.
+_ID = vol.All(cv.string, vol.Match(r"[A-Za-z0-9_-]+\Z"))
 _SUMMARY = vol.All(str, vol.Length(min=1))
 _POINTS = vol.All(vol.Coerce(int), vol.Range(min=0))
 
@@ -281,7 +286,7 @@ _EVENT_TIME = vol.Any(cv.date, cv.datetime)  # cv.date first; see CREATE_EVENT_S
 
 UPDATE_EVENT_SCHEMA = vol.Schema(
     {
-        vol.Required("event_id"): vol.All(cv.string, vol.Length(min=1)),
+        vol.Required("event_id"): _ID,
         vol.Optional("summary"): _SUMMARY,
         vol.Optional("start"): _EVENT_TIME,
         vol.Optional("end"): _EVENT_TIME,
@@ -296,7 +301,7 @@ UPDATE_EVENT_SCHEMA = vol.Schema(
 
 DELETE_EVENT_SCHEMA = vol.Schema(
     {
-        vol.Required("event_id"): vol.All(cv.string, vol.Length(min=1)),
+        vol.Required("event_id"): _ID,
         **_FRAME_ID_FIELD,
     }
 )
@@ -390,7 +395,7 @@ def _has_chore_metadata(data: dict) -> dict:
 UPDATE_CHORE_SCHEMA = vol.All(
     vol.Schema(
         {
-            vol.Required("chore_id"): cv.string,
+            vol.Required("chore_id"): _ID,
             vol.Optional("emoji"): vol.All(cv.string, vol.Length(min=1)),
             vol.Optional("reward_points"): _POINTS,
             **_FRAME_ID_FIELD,
@@ -420,7 +425,7 @@ def _has_completion_target(data: dict) -> dict:
 COMPLETE_CHORE_SCHEMA = vol.All(
     vol.Schema(
         {
-            vol.Required("chore_id"): cv.string,
+            vol.Required("chore_id"): _ID,
             vol.Optional("assignee"): vol.All(cv.string, vol.Length(min=1)),
             vol.Optional("category_id"): vol.All(cv.string, vol.Length(min=1)),
             vol.Optional("completed_on"): cv.date,
@@ -451,11 +456,11 @@ CREATE_LIST_SCHEMA = vol.Schema(
 )
 
 DELETE_LIST_SCHEMA = vol.Schema(
-    {vol.Required("list_id"): cv.string, **_FRAME_ID_FIELD}
+    {vol.Required("list_id"): _ID, **_FRAME_ID_FIELD}
 )
 
 DELETE_CHORE_SCHEMA = vol.Schema(
-    {vol.Required("chore_id"): cv.string, **_FRAME_ID_FIELD}
+    {vol.Required("chore_id"): _ID, **_FRAME_ID_FIELD}
 )
 
 CREATE_REWARD_SCHEMA = vol.Schema(
@@ -472,8 +477,8 @@ CREATE_REWARD_SCHEMA = vol.Schema(
 
 REDEEM_REWARD_SCHEMA = vol.Schema(
     {
-        vol.Required("reward_id"): cv.string,
-        vol.Optional("category_id"): cv.string,
+        vol.Required("reward_id"): _ID,
+        vol.Optional("category_id"): _ID,
         **_FRAME_ID_FIELD,
     }
 )
@@ -497,7 +502,7 @@ PLAN_MEAL_SCHEMA = vol.Schema(
 )
 
 ADD_RECIPE_TO_GROCERY_LIST_SCHEMA = vol.Schema(
-    {vol.Required("recipe_id"): cv.string, **_FRAME_ID_FIELD}
+    {vol.Required("recipe_id"): _ID, **_FRAME_ID_FIELD}
 )
 
 
