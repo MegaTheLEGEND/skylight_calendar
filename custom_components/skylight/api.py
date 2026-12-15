@@ -1330,49 +1330,6 @@ class SkylightAPI:
         )
 
 
-async def exchange_refresh_token(
-    session: aiohttp.ClientSession,
-    refresh_token: str,
-    device_fingerprint: str = "",
-) -> dict:
-    """One-shot refresh exchange used by the config flow to verify tokens."""
-    payload = {
-        "grant_type": "refresh_token",
-        "refresh_token": refresh_token,
-        "client_id": CLIENT_ID,
-        "scope": "everything",
-        "skylight_api_client_device_fingerprint": device_fingerprint,
-        "skylight_api_client_device_platform": "web",
-        "skylight_api_client_device_name": "home-assistant",
-        "skylight_api_client_device_os_version": "10",
-        "skylight_api_client_device_app_version": "unknown",
-        "skylight_api_client_device_hardware": "3",
-        "source": "web",
-    }
-    headers = {
-        "Content-Type": "application/x-www-form-urlencoded",
-        "Accept": "application/json",
-        "User-Agent": USER_AGENT,
-    }
-    async with session.post(
-        OAUTH_URL,
-        data=payload,
-        headers=headers,
-        timeout=aiohttp.ClientTimeout(total=15),
-    ) as resp:
-        text = await resp.text(errors="replace")
-        if resp.status != 200:
-            raise SkylightAuthError(f"Refresh exchange failed ({resp.status}): {text[:200]}")
-        data = _oauth_json(text, "Refresh exchange")
-    access = data.get("access_token")
-    new_refresh = data.get("refresh_token")
-    if not isinstance(new_refresh, str) or not new_refresh:
-        new_refresh = refresh_token
-    if not isinstance(access, str) or not access:
-        raise SkylightAuthError(f"Refresh exchange: no access_token (keys: {sorted(data)})")
-    return {"access_token": access, "refresh_token": new_refresh}
-
-
 async def exchange_authorization_code(
     session: aiohttp.ClientSession,
     code: str,
