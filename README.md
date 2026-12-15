@@ -604,7 +604,7 @@ response_variable: found
 
 ### Repeating events
 
-Skylight returns every occurrence of a repeating event as its own event, so each occurrence shows in the calendar in Home Assistant on its own day. Keep in mind what a change does: Skylight applies an edit or deletion addressed at **any one occurrence of a repeating event to the whole event** — editing one day's row in the calendar changes every day, and deleting it removes the entire event. To change a whole repeating event on purpose, use `skylight.update_event` or `skylight.delete_event` with the `event_id` of any of its occurrences. Single-occurrence exceptions can only be made in the Skylight app.
+Skylight returns every occurrence of a repeating event as its own event, so each occurrence shows in the calendar in Home Assistant on its own day. Keep in mind what a change does: Skylight applies an edit or deletion addressed at **any one occurrence of a repeating event** to the whole event — editing one day's row in the calendar changes every day, and deleting it removes the entire event. To change a whole repeating event on purpose, use `skylight.update_event` or `skylight.delete_event` with the `event_id` of any of its occurrences. Single-occurrence exceptions can only be made in the Skylight app.
 
 ### Reading the meal plan for a date range
 

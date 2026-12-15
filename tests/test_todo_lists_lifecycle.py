@@ -145,45 +145,79 @@ class ListsOkGuardTests(unittest.TestCase):
     'absent from data' must never retire a registry entry or mark a list missing unless every
     list's items were fetched."""
 
-    def test_coordinator_records_whether_every_list_was_fetched(self):
+    @staticmethod
+    def coordinator_scope():
+        """The real _async_update_data, _data_rows and __init__ (on a stub base), compiled from source."""
         import ast
+        from datetime import timedelta
 
         src = (PKG / "coordinator.py").read_text(encoding="utf-8")
+        api_src = (PKG / "api.py").read_text(encoding="utf-8")
         tree = ast.parse(src)
         cls = next(c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "SkylightListsCoordinator")
         method = next(m for m in cls.body if isinstance(m, ast.AsyncFunctionDef) and m.name == "_async_update_data")
         init = next(m for m in cls.body if isinstance(m, ast.FunctionDef) and m.name == "__init__")
+        rows_fn = next(n for n in ast.parse(api_src).body if isinstance(n, ast.FunctionDef) and n.name == "_data_rows")
+
+        class StubBase:
+            def __init__(self, *args, **kwargs):
+                self.base_kwargs = kwargs
+
+        probe = ast.ClassDef(name="Probe", bases=[ast.Name(id="DataUpdateCoordinator", ctx=ast.Load())], keywords=[], body=[init], decorator_list=[])
         scope = {"_LOGGER": NS(warning=lambda *a, **k: None), "ConfigEntryAuthFailed": type("ConfigEntryAuthFailed", (Exception,), {}),
                  "UpdateFailed": type("UpdateFailed", (Exception,), {}), "SkylightAuthError": type("SkylightAuthError", (Exception,), {}),
-                 "SkylightAPIError": type("SkylightAPIError", (Exception,), {}), "timedelta": __import__("datetime").timedelta}
+                 "SkylightAPIError": type("SkylightAPIError", (Exception,), {}), "timedelta": timedelta, "Any": object,
+                 "DOMAIN": "skylight", "LISTS_SCAN_INTERVAL": 120, "DataUpdateCoordinator": StubBase}
         future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
-        # __init__ only for its last statement's attribute: compile it as a function and call it on a stub with fake supers
-        exec(compile(ast.fix_missing_locations(ast.Module(body=[future, method], type_ignores=[])), src, "exec"), scope)  # noqa: S102
-        self.assertIn("self.lists_ok", ast.get_source_segment(src, init) or "", "__init__ must start with lists_ok False")
-        Err = scope["SkylightAPIError"]
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[future, rows_fn, method, probe], type_ignores=[])), src, "exec"), scope)  # noqa: S102
+        return scope
 
-        class API:
-            def __init__(self, fail=None):
-                self.fail = fail
+    class API:
+        def __init__(self, lists_doc, fail=None, error=None):
+            self.lists_doc, self.fail, self.error = lists_doc, fail, error
 
-            async def get_lists(self, fid):
-                return {"data": [{"id": "a", "attributes": {"label": "A"}}, {"id": "b", "attributes": {"label": "B"}}]}
+        async def get_lists(self, fid):
+            if isinstance(self.lists_doc, Exception):
+                raise self.lists_doc
+            return self.lists_doc
 
-            async def get_list_items(self, fid, lid):
-                if lid == self.fail:
-                    raise Err("boom")
-                return {"included": []}
+        async def get_list_items(self, fid, lid):
+            if lid == self.fail:
+                raise self.error
+            return {"included": []}
 
+    def test_a_malformed_lists_document_is_never_zero_lists_with_a_clean_poll(self):
+        # review round 6: an empty-body 200 parses to {} — that must not read as "no lists, all fetched"
         import asyncio
 
-        ok = NS(api=API(), frame_id="111")
+        scope = self.coordinator_scope()
+        for doc in ({}, [], {"data": None}, {"data": {}}, None, "x"):
+            coord = NS(api=self.API(doc), frame_id="111")
+            with self.assertRaises(scope["UpdateFailed"], msg=f"doc={doc!r}"):
+                asyncio.run(scope["_async_update_data"](coord))
+            self.assertFalse(getattr(coord, "lists_ok", False))
+        empty = NS(api=self.API({"data": []}), frame_id="111")
+        self.assertEqual(asyncio.run(scope["_async_update_data"](empty)), {})
+        self.assertTrue(empty.lists_ok)
+
+    def test_coordinator_records_whether_every_list_was_fetched(self):
+        import asyncio
+
+        scope = self.coordinator_scope()
+        good = {"data": [{"id": "a", "attributes": {"label": "A"}}, {"id": "b", "attributes": {"label": "B"}}]}
+        ok = NS(api=self.API(good, error=scope["SkylightAPIError"]()), frame_id="111")
         data = asyncio.run(scope["_async_update_data"](ok))
         self.assertTrue(ok.lists_ok)
         self.assertEqual(set(data), {"a", "b"})
-        bad = NS(api=API(fail="b"), frame_id="111")
+        bad = NS(api=self.API(good, fail="b", error=scope["SkylightAPIError"]()), frame_id="111")
         data = asyncio.run(scope["_async_update_data"](bad))
         self.assertFalse(bad.lists_ok)
         self.assertEqual(set(data), {"a"})
+
+    def test_a_fresh_coordinator_starts_not_ok(self):
+        scope = self.coordinator_scope()
+        coord = scope["Probe"](NS(), api=NS(), frame_id="111")
+        self.assertIs(coord.lists_ok, False)
 
     def entry(self, uid, entity_id):
         return NS(unique_id=uid, entity_id=entity_id, config_entry_id="e1")

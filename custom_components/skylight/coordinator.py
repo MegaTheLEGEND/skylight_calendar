@@ -13,7 +13,13 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import SkylightAPI, SkylightAPIError, SkylightAuthError, _frame_plus
+from .api import (
+    SkylightAPI,
+    SkylightAPIError,
+    SkylightAuthError,
+    _data_rows,
+    _frame_plus,
+)
 from .const import (
     CALENDAR_SCAN_INTERVAL,
     DOMAIN,
@@ -250,6 +256,14 @@ class SkylightListsCoordinator(DataUpdateCoordinator):
     async def _async_update_data(self) -> dict:
         try:
             lists_resp = await self.api.get_lists(self.frame_id)
+            # A malformed or empty 200 must fail the poll, not read as "the
+            # frame has no lists": the registry cleanup below trusts a clean
+            # poll, and an empty-body 200 parses to {} (review round 6).
+            if not isinstance(lists_resp, dict) or "data" not in lists_resp:
+                raise SkylightAPIError(
+                    "lists → 200 with an unexpected shape (no data member)"
+                )
+            entries = _data_rows(lists_resp, "lists")
         except SkylightAuthError as err:
             raise ConfigEntryAuthFailed(f"Auth failed: {err}") from err
         except SkylightAPIError as err:
@@ -257,7 +271,7 @@ class SkylightListsCoordinator(DataUpdateCoordinator):
 
         out: dict[str, dict] = {}
         lists_ok = True
-        for entry in lists_resp.get("data", []):
+        for entry in entries:
             lid = str(entry.get("id"))
             attrs = entry.get("attributes", {})
             try:
