@@ -349,7 +349,9 @@ class SkylightConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def _finish_reauth(self) -> FlowResult:
         entry = self._reauth_entry
-        assert entry is not None
+        if entry is None:
+            # An explicit raise, not an assert: asserts vanish under python -O.
+            raise RuntimeError("Reauth finished without an entry to update")
         # A valid code from a different account must not silently rebind the
         # entry to a frame that account cannot see: the integration would then
         # fail every poll with no hint why. Verify ownership first.

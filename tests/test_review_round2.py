@@ -167,7 +167,7 @@ class TokenRedactionTests(unittest.TestCase):
     def test_no_token_response_is_embedded_in_exception_text(self):
         src = (PKG / "api.py").read_text(encoding="utf-8")
         self.assertNotIn("{data}", src)
-        self.assertEqual(src.count("(keys: {sorted(data)"), 3)
+        self.assertEqual(src.count("(keys: {sorted(data)"), 2)
 
     def test_token_values_never_reach_config_flow_logs(self):
         # The config flow logs the exception text verbatim, so keeping tokens

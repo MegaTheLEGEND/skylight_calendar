@@ -2,29 +2,37 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Mapping
-from datetime import date, datetime, timedelta
 import logging
 import math
 import mimetypes
 import os
 import re
+from collections.abc import Awaitable, Callable, Mapping
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import voluptuous as vol
-
 from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.config_entries import ConfigEntry, ConfigEntryNotReady
-from homeassistant.core import HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
+from homeassistant.core import (
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+)
 from homeassistant.exceptions import HomeAssistantError, Unauthorized, UnknownUser
-from homeassistant.helpers import config_validation as cv, device_registry as dr, entity_registry as er
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 
 from .api import SkylightAPI, SkylightAPIError, SkylightAuthError
-from .errors import raise_write_error
+from .buddy import SkylightBuddyCoordinator
+from .chore_ids import split_chore_uid
 from .const import (
+    CHORE_COMPLETE_STATUSES,
     CONF_ACCESS_TOKEN,
     CONF_CALENDAR_INTERVAL,
     CONF_DEVICE_FINGERPRINT,
@@ -46,8 +54,6 @@ from .const import (
     PLATFORM_TODO,
     SCAN_INTERVAL_OPTIONS,
 )
-from .buddy import SkylightBuddyCoordinator
-from .chore_ids import split_chore_uid
 from .coordinator import (
     SkylightCalendarCoordinator,
     SkylightFrameCoordinator,
@@ -55,6 +61,7 @@ from .coordinator import (
     SkylightPhotosCoordinator,
     SkylightSensorCoordinator,
 )
+from .errors import raise_write_error
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1094,7 +1101,7 @@ async def _complete_chore(
     if len(chores) != 1:
         raise HomeAssistantError("Chore occurrence was not found; refresh its ID first")
     attrs = chores[0].get("attributes") or {}
-    if attrs.get("status") in {"complete", "completed"} or attrs.get(
+    if attrs.get("status") in CHORE_COMPLETE_STATUSES or attrs.get(
         "completed_on"
     ) or attrs.get("completed_at"):
         return  # Do not award stars again or change an existing completion's owner.

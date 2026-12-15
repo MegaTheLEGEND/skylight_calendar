@@ -42,7 +42,7 @@ def local_date(value):
 
 def load_schema(name, helpers):
     scope = load_exact_nodes()
-    scope.update(vol=vol, cv=NS(string=string, date=local_date,
+    scope.update(CHORE_COMPLETE_STATUSES=frozenset({"complete", "completed"}), vol=vol, cv=NS(string=string, date=local_date,
         boolean=bool, ensure_list=lambda v: v if isinstance(v, list) else [v]))
     tree = ast.parse((ROOT / "custom_components/skylight/__init__.py").read_text(encoding="utf-8"))
     nodes = []

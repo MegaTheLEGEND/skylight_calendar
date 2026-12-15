@@ -123,10 +123,21 @@ class SkylightCalendarCoordinator(DataUpdateCoordinator):
             return await asyncio.shield(inflight)
         task = asyncio.create_task(self._async_fetch_events_uncached(key, start, end))
         self._inflight[key] = task
-        try:
-            return await task
-        finally:
-            self._inflight.pop(key, None)
+
+        def _done(finished: asyncio.Task, k=key) -> None:
+            # Cleanup belongs to the task: a caller cancelled mid-flight must
+            # not unregister a fetch others are still waiting on, and the
+            # exception is retrieved here so an abandoned task never logs
+            # "exception was never retrieved".
+            if self._inflight.get(k) is finished:
+                self._inflight.pop(k, None)
+            if not finished.cancelled():
+                finished.exception()
+
+        task.add_done_callback(_done)
+        # shield: the creator awaits like everyone else. Awaiting the task
+        # directly would let a cancelled creator cancel the shared fetch.
+        return await asyncio.shield(task)
 
     async def _async_fetch_events_uncached(
         self, key: tuple[str, str], start: date, end: date

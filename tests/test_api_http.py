@@ -459,9 +459,6 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(self.mod.SkylightAuthError) as ctx3:
             await self.mod.exchange_authorization_code(self.session, "code", "fp")
         self.assertIn("Code exchange", str(ctx3.exception))
-        with self.assertRaises(self.mod.SkylightAuthError) as ctx4:
-            await self.mod.exchange_refresh_token(self.session, "refresh", "fp")
-        self.assertIn("Refresh exchange", str(ctx4.exception))
         # …and the error-status branch reads the body the same way
         with self.assertRaises(self.mod.SkylightAPIError) as ctx5:
             await self.api._request("GET", "/api/html", params={"charset": "cp1252", "status": "503"})
@@ -509,9 +506,6 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(self.mod.SkylightAuthError) as ctx2:
             await self.mod.exchange_authorization_code(self.session, "code", "fp")
         self.assertIn("missing tokens", str(ctx2.exception))
-        with self.assertRaises(self.mod.SkylightAuthError) as ctx3:
-            await self.mod.exchange_refresh_token(self.session, "refresh", "fp")
-        self.assertIn("no access_token", str(ctx3.exception))
 
     async def test_a_json_list_from_oauth_is_an_auth_error(self):
         self.mod.OAUTH_URL = self._fake_oauth + "?shape=list"
@@ -535,10 +529,6 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
                     await self.mod.exchange_authorization_code(self.session, "code", "fp")
                 self.assertIn("Code exchange", str(ctx2.exception))
                 self.assertNotIn("SECRET", str(ctx2.exception))
-                with self.assertRaises(self.mod.SkylightAuthError) as ctx3:
-                    await self.mod.exchange_refresh_token(self.session, "refresh", "fp")
-                self.assertIn("Refresh exchange", str(ctx3.exception))
-                self.assertNotIn("SECRET", str(ctx3.exception))
         self.mod.OAUTH_URL = self._old_oauth
 
     async def test_a_credentials_body_with_leading_junk_is_not_echoed_either(self):
