@@ -20,9 +20,9 @@ def load_fn(source: str, name: str, scope: dict, cls: str | None = None):
     body = tree.body if cls is None else next(c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == cls).body
     fn = next(n for n in body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name)
     future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
-    exec(compile(ast.fix_missing_locations(ast.Module(body=[future, fn], type_ignores=[])), str(PKG / source), "exec"), dict(scope, **scope))  # noqa: S102
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[future, fn], type_ignores=[])), str(PKG / source), "exec"), dict(scope, **scope))
     scope = dict(scope)
-    exec(compile(ast.fix_missing_locations(ast.Module(body=[future, fn], type_ignores=[])), str(PKG / source), "exec"), scope)  # noqa: S102
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[future, fn], type_ignores=[])), str(PKG / source), "exec"), scope)
     return scope[name]
 
 
@@ -111,6 +111,8 @@ class FrameCoordinatorPlusTests(unittest.IsolatedAsyncioTestCase):
             return [{"id": "77", "attributes": {"brightness": 100}}]
 
         async def get_plus_access():
+            if fail == "auth":
+                raise mod.SkylightAuthError("401")
             if fail:
                 raise mod.SkylightAPIError("down")
             return plus
@@ -131,6 +133,13 @@ class FrameCoordinatorPlusTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["device_id"], "77")
         self.assertNotIn("plus_access", out)
 
+    async def test_an_auth_failure_on_the_plus_fetch_keeps_the_poll(self):
+        # SkylightAuthError is not a SkylightAPIError: caught in its own right
+        coord = self.coordinator(None, fail="auth")
+        out = await coord._async_update_data()
+        self.assertEqual(out["device_id"], "77")
+        self.assertNotIn("plus_access", out)
+
 
 class PlusBinarySensorTests(unittest.TestCase):
     def sensor(self, data):
@@ -146,7 +155,7 @@ class PlusBinarySensorTests(unittest.TestCase):
         bases = {"BinarySensorEntity": type("BinarySensorEntity", (_Base,), {}), "CoordinatorEntity": type("CoordinatorEntity", (_Base,), {})}
         future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
         scope = dict(bases, DeviceInfo=lambda **kw: NS(**kw), DOMAIN="skylight", EntityCategory=NS(DIAGNOSTIC="diagnostic"), SkylightFrameCoordinator=object)
-        exec(compile(ast.fix_missing_locations(ast.Module(body=[future, cls], type_ignores=[])), "<sensor>", "exec"), scope)  # noqa: S102
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[future, cls], type_ignores=[])), "<sensor>", "exec"), scope)
         Sensor = scope["SkylightCalendarPlusBinarySensor"]
         ent = Sensor.__new__(Sensor)
         ent.coordinator = NS(data=data)

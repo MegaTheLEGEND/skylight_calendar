@@ -734,7 +734,11 @@ class SkylightAPI:
         )
 
     async def get_plus_access(self) -> dict:
-        """The account's Calendar Plus subscriptions (account-level, no frame id)."""
+        """The account's Calendar Plus subscriptions (account-level, no frame id).
+
+        Cacheable: the web app revalidates this one (a 304 is in the
+        2026-12-14 HAR), so the ETag path applies.
+        """
         return await self._request("GET", "/api/plus_access", cacheable=True)
 
     async def get_source_calendars(self, frame_id: str) -> dict:

@@ -297,8 +297,10 @@ def _occurrences(
     until_wall: date | datetime | None = None
     if isinstance(until, datetime):
         if all_day:
-            # Real generators (Outlook) write ...T000000Z for all-day events.
-            until_wall = until.date() if until.tzinfo is None else dt_util.as_local(until).date()
+            # Real generators (Outlook) write ...T000000Z for all-day events:
+            # a date encoded as midnight. Take its own calendar date — moving
+            # it into the host's zone first would shift it a day west of UTC.
+            until_wall = until.date()
         else:
             until_wall = (until.astimezone(tz) if tz and until.tzinfo else until).replace(tzinfo=None) if until.tzinfo else until
     elif until is not None:
@@ -310,7 +312,8 @@ def _occurrences(
     day = wall
     while produced < _MAX_OCCURRENCES:
         start = day if all_day else day.replace(tzinfo=tz)
-        if _as_datetime(start) > window_end_dt:
+        # Starting exactly at the view end is outside a strict-overlap view.
+        if _as_datetime(start) >= window_end_dt:
             break
         if until_wall is not None and day > until_wall:
             break

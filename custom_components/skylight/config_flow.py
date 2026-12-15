@@ -279,6 +279,10 @@ class SkylightConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     return result
                 if errors.get("base") == "code_rejected":
                     return await self.async_step_browser()
+                # The code could not be finished with (connection, auth, no
+                # frames): the pending challenge is spent, so the user step
+                # takes over — with the error kept, not lost on a dead form.
+                return await self.async_step_user(errors=errors)
         return self.async_show_form(
             step_id="mfa",
             data_schema=vol.Schema(

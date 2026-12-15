@@ -1334,7 +1334,9 @@ async def _remove_stars(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]
     # fails, let Skylight's own answer decide (best effort, never a block).
     try:
         plus = _plus_status(await api.get_plus_access())
-    except SkylightAPIError:
+    except (SkylightAPIError, SkylightAuthError):
+        # Not a subclass pair: an auth failure on the pre-check must also let
+        # Skylight's own answer decide (the real call is translated there).
         plus = None
     if plus is not None and not plus["active"]:
         raise HomeAssistantError(

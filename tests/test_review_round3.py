@@ -223,3 +223,85 @@ import fake_skylight_auth as fake_mod
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RoundTwoFixTests(unittest.TestCase):
+    """Round 2 of the #68 review: the all-day UNTIL zone shift, the view-end slot, the mfa error hand-off."""
+
+    def setUp(self):
+        self.scope = load()
+        # a faithful as_local: the fix must not depend on which zone the host runs in
+        faithful = dict(vars(self.scope["dt_util"]))
+        faithful["as_local"] = lambda v: v.astimezone(CHICAGO)
+        self.scope["dt_util"] = NS(**faithful)
+        self.parse = self.scope["_parse_rrule"]
+        self.occ = lambda *a, **k: list(self.scope["_occurrences"](*a, **k))
+
+    def test_an_all_day_utc_until_keeps_its_own_calendar_date_west_of_utc(self):
+        # ...T000000Z read in CST is the previous evening: the series must not lose its last day
+        daily = self.parse("FREQ=DAILY;UNTIL=20270116T000000Z")
+        self.assertEqual([s for s, _ in self.occ(date(2027, 1, 16), date(2027, 1, 17), daily, date(2027, 2, 1))], [date(2027, 1, 16)])
+        sundays = self.parse("FREQ=WEEKLY;BYDAY=SU;UNTIL=20270131T000000Z")
+        self.assertEqual([s for s, _ in self.occ(date(2027, 1, 17), date(2027, 1, 18), sundays, date(2027, 2, 10))], [date(2027, 1, 17), date(2027, 1, 24), date(2027, 1, 31)])
+        naive_form = self.parse("FREQ=WEEKLY;BYDAY=SU;UNTIL=20270131T000000")
+        self.assertEqual(len(self.occ(date(2027, 1, 17), date(2027, 1, 18), naive_form, date(2027, 2, 10))), 3)
+        bare = self.parse("FREQ=WEEKLY;BYDAY=SU;UNTIL=20270131")
+        self.assertEqual(len(self.occ(date(2027, 1, 17), date(2027, 1, 18), bare, date(2027, 2, 10))), 3)
+
+    def test_all_day_until_equal_to_the_anchor_keeps_that_one_day(self):
+        rule = self.parse("FREQ=DAILY;UNTIL=20270116T000000Z")
+        ev = CalendarEvent(start=date(2027, 1, 16), end=date(2027, 1, 17), summary="One", uid="1", rrule="FREQ=DAILY;UNTIL=20270116T000000Z")
+        out = self.scope["_expand_event"](ev, rule, datetime(2027, 1, 1, tzinfo=CHICAGO), datetime(2027, 2, 1, tzinfo=CHICAGO))
+        self.assertEqual([e.start for e in out], [date(2027, 1, 16)])
+
+    def test_an_occurrence_starting_exactly_at_the_view_end_is_not_a_slot(self):
+        rule = self.parse("FREQ=DAILY")
+        ev = CalendarEvent(start=date(2027, 1, 20), end=date(2027, 1, 21), summary="Daily", uid="1", rrule="FREQ=DAILY")
+        out = self.scope["_expand_event"](ev, rule, datetime(2027, 1, 20, tzinfo=CHICAGO), datetime(2027, 1, 27, tzinfo=CHICAGO))
+        self.assertEqual([e.start for e in out], [date(2027, 1, 20) + timedelta(days=i) for i in range(7)])
+
+
+class MfaFinishErrorHandoffTests(unittest.IsolatedAsyncioTestCase):
+    async def test_an_unfinishable_code_hands_the_error_to_the_user_step(self):
+        mod = pwd.load_password_login()
+        tree = ast.parse((PKG / "config_flow.py").read_text(encoding="utf-8"))
+        cls = next(c for c in tree.body if isinstance(c, ast.ClassDef) and any(isinstance(m, ast.AsyncFunctionDef) and m.name == "async_step_mfa" for m in c.body))
+        nodes = [m for m in cls.body if isinstance(m, ast.AsyncFunctionDef) and m.name in {"async_step_mfa", "_end_mfa_with_browser"}]
+        future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
+        scope = {
+            "vol": NS(Required=lambda k: ("required", k), UNDEFINED=..., Schema=lambda d: ("schema", d)),
+            "TextSelector": lambda cfg: ("text", cfg), "TextSelectorConfig": lambda **kw: kw,
+            "CONF_MFA_CODE": "mfa_code", "OAUTH_REDIRECT_URI": "https://ourskylight.com/welcome",
+            "aiohttp": NS(ClientError=type("ClientError", (Exception,), {})), "_LOGGER": logging.getLogger("offline"),
+            "TimeoutError": TimeoutError, "SkylightInvalidMfaCode": mod.SkylightInvalidMfaCode,
+            "SkylightLoginError": mod.SkylightLoginError, "SkylightInvalidCredentials": mod.SkylightInvalidCredentials,
+            "SkylightMfaRequired": mod.SkylightMfaRequired,
+        }
+
+        async def fetch(session, **kw):
+            return "the-code"
+
+        scope["async_fetch_authorization_code"] = fetch
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[])), str(PKG / "config_flow.py"), "exec"), scope)
+        detached = []
+        flow = NS(_mfa_session=NS(detach=lambda: detached.append(True)), _email="e", _ensure_pkce=lambda: "https://a")
+        flow.async_step_mfa = scope["async_step_mfa"].__get__(flow)
+        flow._end_mfa_with_browser = scope["_end_mfa_with_browser"].__get__(flow)
+        handed = {}
+
+        async def user(user_input=None, *, errors=None):
+            handed["errors"] = errors
+            return "USER"
+
+        flow.async_step_user = user
+        flow.async_step_browser = lambda *a, **k: "BROWSER"
+        flow.async_show_form = lambda **kw: ("FORM", kw)
+
+        async def finish(code, errors):
+            errors["base"] = "cannot_connect"
+
+        flow._async_finish_with_code = finish
+        self.assertEqual(await flow.async_step_mfa({"mfa_code": "123456"}), "USER")
+        self.assertEqual(handed["errors"], {"base": "cannot_connect"})
+        self.assertEqual(detached, [True])
+        self.assertIsNone(flow._mfa_session)
