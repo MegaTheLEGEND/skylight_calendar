@@ -59,11 +59,35 @@ class SkylightLatestPhoto(
         self._sync_url()
 
     def _latest(self) -> dict | None:
-        items = self.coordinator.data or []
-        if not items:
+        """The newest *photo* on the frame.
+
+        The feed (coordinator.data) is Skylight's message list, newest first —
+        and since upload_media admits videos, its top item can be a clip this
+        entity must not proxy as image/jpeg. Keep only items that say they are
+        photos (the same rule as skylight.get_photos) and pick the newest by
+        created_at; the feed's order is the tiebreak, so an undated photo still
+        wins when it is the only one.
+        """
+        photos: list[dict] = []
+        for item in self.coordinator.data or []:
+            if not isinstance(item, dict):
+                continue
+            attrs = item.get("attributes", item)
+            if not isinstance(attrs, dict) or attrs.get("asset_type") != "photo":
+                continue
+            photos.append(item)
+        if not photos:
             return None
-        # Skylight returns newest first; fall back to created_at sort if not.
-        return items[0]
+
+        def _when(item: dict) -> float:
+            # Parse rather than compare strings: '…T15:00:00Z' would otherwise
+            # sort after '…T15:00:00.500Z'. Unparseable or missing means oldest,
+            # so the feed's order remains the tiebreak (max keeps the first).
+            raw = (item.get("attributes", item) or {}).get("created_at")
+            parsed = dt_util.parse_datetime(raw) if isinstance(raw, str) else None
+            return parsed.timestamp() if parsed else float("-inf")
+
+        return max(photos, key=_when)
 
     def _sync_url(self) -> None:
         item = self._latest()
@@ -90,6 +114,11 @@ class SkylightLatestPhoto(
             # HA's ImageEntity keeps the downloaded bytes in `_cached_image`
             # and returns them on every later request without looking at the
             # URL again — clear it so a new photo actually renders.
+            self._cached_image = None
+        elif not url and self._current_url:
+            # A newest photo without any URL must not keep serving the previous
+            # one's bytes.
+            self._current_url = None
             self._cached_image = None
         self._attr_image_url = url
 
