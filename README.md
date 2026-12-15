@@ -18,7 +18,7 @@ It talks to Skylight's cloud service, so it works with any Home Assistant instal
 - [Actions](#actions) · [Chores](#working-with-chores) · [Photos](#uploading-photos-and-videos) · [Calendar events](#creating-calendar-events)
 - [Troubleshooting](#troubleshooting)
 - [Upgrading](#upgrading)
-- [Development and tests](#development-and-tests)
+- [Development and tests](#development-and-tests) · [Design standard](#design-standard)
 
 ---
 
@@ -663,6 +663,12 @@ python -m unittest discover -s tests -v
 ```
 
 The tests check the code against Skylight's behavior as recorded from the Skylight apps. They don't replace trying a change on a real frame.
+
+---
+
+## Design standard
+
+Whether something new becomes a sensor, a switch, a button or a service is decided by one set of rules, so the integration stays consistent as it grows: [docs/design.md](docs/design.md). The short version: state you only observe is a sensor; a setting you can change is a control entity (number, select, time or switch); a momentary action with no state of its own is a button; a query with a range or filter is a service that returns a response, like `calendar.get_events`; everything else — an action on something that isn't an entity — is a service. New surfaces, and changes to existing ones, follow that page.
 
 ---
 
