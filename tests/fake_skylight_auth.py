@@ -52,7 +52,8 @@ class FakeSkylight:
         self.form_action: str | None = None  # overrides the form's action attribute
         self.login_redirect: tuple[int, str] | None = None  # (status, location) after a POST
         self.page_charset_fault = False  # one Windows-1252 byte in the sign-in page
-        self.probe_log: list[tuple[str, bool]] = []
+        self.probe_log: list[tuple[str, bool, str | None, str | None]] = []
+        self.hop_redirect: tuple[int, str] | None = None  # (status, location) served by /hop
         self.posted: list[dict] = []
         self.mode = "normal"  # or: "no_form", "deny", "consent"
 
@@ -99,9 +100,11 @@ class FakeSkylight:
         if self.form_action is not None:
             html = html.replace('action="/auth/session"', f'action="{self.form_action}"')
         if self.page_charset_fault:
-            html = html.replace("<body>", "<body><!-- \x92 -->")
+            # a LONE 0x92 byte (Windows-1252 smart quote) inside a page declared
+            # utf-8: valid for the parser to see, invalid for strict decoding
+            body = html.replace("<body>", "<body><!-- \u2019 -->").encode("utf-8").replace("\u2019".encode("utf-8"), b"\x92")
             return self._with_cookie(
-                web.Response(body=html.encode("utf-8"), content_type="text/html", charset="utf-8"), sid
+                web.Response(body=body, content_type="text/html", charset="utf-8"), sid
             )
         return self._with_cookie(web.Response(content_type="text/html", text=html), sid)
 
@@ -150,12 +153,20 @@ class FakeSkylight:
         )
 
     async def probe(self, request: web.Request) -> web.Response:
-        self.probe_log.append((request.method, bool(await request.read())))
+        self.probe_log.append(
+            (request.method, bool(await request.read()), request.headers.get("Origin"), request.headers.get("Referer"))
+        )
+        # second hop of a redirect chain: /hop 307s wherever the test says
+        if request.path == "/hop" and self.hop_redirect is not None:
+            _status, location = self.hop_redirect
+            self.hop_redirect = None
+            raise web.HTTPTemporaryRedirect(location)
         return web.Response(text="probe")
 
     def app(self) -> web.Application:
         app = web.Application()
         app.router.add_route("*", "/probe", self.probe)
+        app.router.add_route("*", "/hop", self.probe)
         app.router.add_get("/oauth/authorize", self.authorize)
         app.router.add_get("/auth/session/new", self.login_form)
         app.router.add_post("/auth/session", self.login)

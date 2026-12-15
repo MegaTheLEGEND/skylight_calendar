@@ -22,8 +22,9 @@ except ImportError:  # pragma: no cover
 PKG = Path(__file__).resolve().parents[1] / "custom_components/skylight"
 
 
-def load_password_login():
-    name = "_skylight_password_login"
+def load_password_login(name: str = "_skylight_password_login"):
+    """The real module under ``name``; a fresh name gives a fresh copy with
+    untouched production defaults."""
     if name not in sys.modules:
         spec = importlib.util.spec_from_file_location(name, PKG / "password_login.py")
         module = importlib.util.module_from_spec(spec)
@@ -194,7 +195,9 @@ class OriginPinTests(unittest.IsolatedAsyncioTestCase):
         self.fake.login_redirect = (301, f"{self.base}/probe")
         with self.assertRaises(self.mod.SkylightLoginError):
             await self.sign_in()
-        self.assertEqual(self.fake.probe_log, [("GET", False)])
+        # GET, no body, and neither header survives a body-dropping redirect
+        self.assertEqual([(m, b) for m, b, _, _ in self.fake.probe_log], [("GET", False)])
+        self.assertEqual(self.fake.probe_log[0][2:], (None, None))
 
     async def test_a_sign_in_page_with_an_undecodable_byte_still_parses(self):
         self.fake.page_charset_fault = True
@@ -202,23 +205,32 @@ class OriginPinTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(code)
 
     def test_only_skylights_own_https_hosts_are_allowed(self):
-        # Production defaults, regardless of the test overrides above.
         allowed = self.mod._is_allowed_signin_target
         prod = {"hosts": ("ourskylight.com",), "schemes": ("https",)}
         self.assertTrue(allowed("https://ourskylight.com/auth/session", **prod))
         self.assertTrue(allowed("https://app.ourskylight.com/auth/session", **prod))
-        self.assertTrue(allowed("https://ourskylight.com:443/auth/session", **prod))
+        self.assertTrue(allowed("https://OURSkylight.com:443/auth/session", **prod))  # case-insensitive host
         for bad in (
             "http://ourskylight.com/auth/session",  # never plain http to the real host
             "http://127.0.0.1:8123/auth/session",  # loopback is NOT special in production
             "https://localhost/auth/session",
-            "https://evilerskylight.com/auth/session",  # suffix without a dot
+            "https://notourskylight.com/auth/session",  # a real suffix attack (no dot)
             "https://ourskylight.com.evil.example/auth/session",
             "https://ourskylight.com@evil.example/auth/session",  # userinfo trick
+            "https://ourskylight.com%2F@evil.example/auth/session",
+            "https://ourskylight.com\\@evil.example/auth/session",
             "https://user:pw@ourskylight.com/auth/session",  # credentials in the URL: still Skylight, but refuse
+            "https://ourskylight.com./auth/session",  # trailing dot: a different name to a resolver
+            "https://xn--urskylight-xx0a.com/auth/session",  # punycode lookalike
+            "https://evil.example\x00.ourskylight.com/auth/session",  # NUL: resolver truncates, dial evil
+            "https://evil.example\t.ourskylight.com/auth/session",
+            "https://[::ffff:evil.example]/auth/session",  # urlparse raises
+            "https://ourskylight.com:evil/auth/session",
             "https:///auth/session",
             "http://192.168.1.10/auth/session",
             "file:///etc/passwd",
+            "javascript:alert(1)",
+            "not a url",
         ):
             with self.subTest(bad):
                 self.assertFalse(allowed(bad, **prod))
@@ -226,7 +238,48 @@ class OriginPinTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(allowed(f"{self.base}/auth/session"))
         self.assertFalse(allowed(f"{self.other_base}/auth/session"))
 
-    def test_the_post_still_carries_the_browser_headers(self):
-        src = (PKG / "password_login.py").read_text(encoding="utf-8")
-        self.assertIn('errors="replace"', src)
+    def test_the_production_defaults_are_pinned(self):
+        # A fresh copy of the module, untouched by this class's overrides.
+        fresh = load_password_login("skylight_password_login_defaults")
+        allowed = fresh._is_allowed_signin_target
+        self.assertEqual(fresh._SIGNIN_HOSTS, ("ourskylight.com",))
+        self.assertEqual(fresh._SIGNIN_SCHEMES, ("https",))
+        self.assertTrue(allowed("https://ourskylight.com/auth/session"))
+        self.assertTrue(allowed("https://app.ourskylight.com/auth/session"))
+        self.assertFalse(allowed("http://ourskylight.com/auth/session"))
+        self.assertFalse(allowed("http://127.0.0.1:8123/auth/session"))
+        self.assertFalse(allowed("https://skylight.com/auth/session"))  # not the apex we pinned
+        self.assertFalse(allowed("https://evil.example\x00.ourskylight.com/auth/session"))
+
+    async def test_the_nul_host_trick_never_leaves_the_building(self):
+        # End to end: the form's action names "evil.example\0.<allowed host>".
+        # Textually it ends with the allowed host; a resolver would dial
+        # evil.example. The pin refuses before any POST; nothing reaches the
+        # other origin (which stands in for evil.example here).
+        self.fake.form_action = f"{self.other_base.replace('http://localhost', 'http://localhost\\x00.127.0.0.1')}/auth/session"
+        with self.assertRaises(self.mod.SkylightLoginError) as ctx:
+            await self.sign_in()
+        self.assertIn("Refusing to post the sign-in", str(ctx.exception))
+        self.assertEqual(self.fake.posted, [])
+
+    async def test_a_307_to_the_same_host_on_another_port_or_scheme_is_refused(self):
+        port = self.base.rsplit(":", 1)[1]
+        for location in (self.base.replace(f":{port}", f":{int(port) + 1}"), self.base.replace("http://", "https://")):
+            with self.subTest(location=location):
+                self.fake.login_redirect = (307, location)
+                # a fresh cookie jar: the fake marks the session signed in
+                # before it redirects, and a signed-in session skips the form
+                async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as fresh:
+                    with self.assertRaises(self.mod.SkylightLoginError):
+                        await self.mod.async_fetch_authorization_code(
+                            fresh, email=fake_mod.EMAIL, password=fake_mod.PASSWORD,
+                            authorize_url=self.url, redirect_uri=fake_mod.REDIRECT_URI,
+                        )
+
+    async def test_a_two_hop_chain_that_leaves_the_origin_on_hop_two_is_refused(self):
+        self.fake.login_redirect = (307, f"{self.base}/hop")
+        self.fake.hop_redirect = (307, f"{self.other_base}/steal")
+        with self.assertRaises(self.mod.SkylightLoginError):
+            await self.sign_in()
+        self.assertEqual([(m, b) for m, b, _, _ in self.fake.probe_log], [("POST", True)])  # hop 1 only
 

@@ -23,12 +23,14 @@ Kept free of Home Assistant imports so the offline tests can load it directly.
 from __future__ import annotations
 
 import logging
+import re as _re
 import urllib.parse as _up
 from html.parser import HTMLParser
 
 import aiohttp
 
 _LOGGER = logging.getLogger(__name__)
+_HOST_RE = _re.compile(r"[a-z0-9]([a-z0-9.-]*[a-z0-9])?")
 
 _MAX_REDIRECTS = 10
 # The only hosts the sign-in form may be posted to. Skylight hosts its own
@@ -117,24 +119,50 @@ def _code_from(location: str, redirect_uri: str) -> str | None:
     return code
 
 
+def _signin_refusal(url: str, hosts: tuple[str, ...], schemes: tuple[str, ...]) -> str | None:
+    """Why ``url`` may not receive the sign-in, or ``None`` if it may.
+
+    Total: every parse failure is a refusal. The host must be plain ASCII
+    letters, digits, dots and hyphens — a NUL byte in the authority would pass
+    a textual suffix check while the resolver truncates at the NUL and dials
+    the attacker's host.
+    """
+    if any(ch in url for ch in "\x00\t\r\n"):
+        # urllib strips tab/CR/LF from the authority before we look at it; a
+        # NUL it keeps, but a resolver truncates at it. Any of these in the
+        # URL means the name we check is not the name that gets dialled.
+        return "a URL with control characters"
+    try:
+        parts = _up.urlparse(url)
+        host = (parts.hostname or "").lower()
+        _ = parts.port  # raises on a bad port: refuse here, not inside aiohttp
+    except ValueError:
+        return "an unparseable URL"
+    if parts.scheme not in schemes:
+        return f"scheme {parts.scheme or '(none)'}"
+    if parts.username is not None or parts.password is not None:
+        return "a URL with credentials in it"
+    if not _HOST_RE.fullmatch(host):
+        return "a host name with unexpected characters"
+    if not any(host == allowed or host.endswith("." + allowed) for allowed in hosts):
+        return "an unexpected host"
+    return None
+
+
 def _is_allowed_signin_target(
     url: str, hosts: tuple[str, ...] | None = None, schemes: tuple[str, ...] | None = None
 ) -> bool:
     """Whether ``url`` is Skylight's own hosted sign-in.
 
     HTTPS on Skylight's domain or a subdomain — nothing over plain HTTP, no
-    other host, and a URL with userinfo (``https://user:pw@host``) is refused
-    outright. The offline tests pass their own host and scheme.
+    other host, no userinfo in the URL, and nothing a resolver would read
+    differently than we do. The offline tests pass their own host and scheme.
     """
-    hosts = _SIGNIN_HOSTS if hosts is None else hosts
-    schemes = _SIGNIN_SCHEMES if schemes is None else schemes
-    parts = _up.urlparse(url)
-    host = (parts.hostname or "").lower()
-    if not host or parts.username is not None or parts.password is not None:
-        return False
-    if parts.scheme not in schemes:
-        return False
-    return any(host == allowed or host.endswith("." + allowed) for allowed in hosts)
+    return _signin_refusal(
+        url,
+        _SIGNIN_HOSTS if hosts is None else hosts,
+        _SIGNIN_SCHEMES if schemes is None else schemes,
+    ) is None
 
 
 def _same_origin(a: str, b: str) -> bool:
@@ -156,8 +184,10 @@ async def _follow(
     page's URL and HTML are returned.
 
     A 307/308 re-sends the body, so it is only followed when it stays on the
-    same origin: the sign-in POST carries the user's password and must never
-    be forwarded to another host. 301/302/303 drop the body (as browsers do
+    same origin (scheme, host and port): the sign-in POST carries the user's
+    password and must never be forwarded elsewhere — not even to another
+    Skylight subdomain, which the real flow never does; if it ever did, the
+    browser fallback covers it. 301/302/303 drop the body (as browsers do
     after a POST).
     """
     headers = _HEADERS | kwargs.pop("headers", {})
@@ -226,12 +256,17 @@ async def async_fetch_authorization_code(
         fields["email"] = email
         fields["password"] = password
         action = _up.urljoin(page_url, form.action)
-        if not _is_allowed_signin_target(action):
-            # Never hand the password to a host Skylight didn't name. Say
-            # which host was asked for, never what would have been sent.
+        reason = _signin_refusal(action, _SIGNIN_HOSTS, _SIGNIN_SCHEMES)
+        if reason is not None:
+            # Never hand the password to a host Skylight didn't name. Name
+            # the host and the reason, never what would have been sent.
+            try:
+                host = _up.urlparse(action).hostname or "an unnamed host"
+                host = host if _HOST_RE.fullmatch(host.lower()) else "an unparseable host"
+            except ValueError:
+                host = "an unparseable URL"
             raise SkylightLoginError(
-                "Refusing to post the sign-in to "
-                f"{_up.urlparse(action).hostname or 'an unnamed host'}: only Skylight's own sign-in is allowed"
+                f"Refusing to post the sign-in to {host} ({reason}): only Skylight's own sign-in is allowed"
             )
         origin = "{0.scheme}://{0.netloc}".format(_up.urlparse(action))
 
