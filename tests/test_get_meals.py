@@ -23,7 +23,7 @@ from test_service_authorization import HomeAssistantError
 PKG = Path(__file__).resolve().parents[1] / "custom_components/skylight"
 SENSOR_HELPERS = {
     "_meal_when", "_meal_entries", "_meal_dates", "_all_meal_rows",
-    "_meal_category_id", "_enrich_meal", "_meal_included_maps", "_meal_slots",
+    "_meal_category_id", "_enrich_meal", "_meal_included_maps", "_meal_slots", "_rel_id", "_attrs_of",
 }
 
 
@@ -37,7 +37,7 @@ def load_scope() -> dict:
     assert not missing, f"sensor helpers missing: {sorted(missing)}"
     api = load_api_module()
     scope.update(
-        _data_rows=api._data_rows, SkylightAPIError=api.SkylightAPIError,
+        _data_rows=api._data_rows, SkylightAPIError=api.SkylightAPIError, _GET_MEALS_MAX_DAYS=366,
         HomeAssistantError=HomeAssistantError,
         dt_util=NS(now=lambda: datetime(2026, 12, 15, 12, 0), get_default_time_zone=lambda: "UTC"),
         date=date, timedelta=timedelta, Mapping=Mapping, Any=Any,

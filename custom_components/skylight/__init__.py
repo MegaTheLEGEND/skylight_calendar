@@ -28,7 +28,13 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 
-from .api import SkylightAPI, SkylightAPIError, SkylightAuthError, _data_rows, _plus_status
+from .api import (
+    SkylightAPI,
+    SkylightAPIError,
+    SkylightAuthError,
+    _data_rows,
+    _plus_status,
+)
 from .buddy import SkylightBuddyCoordinator
 from .chore_ids import split_chore_uid
 from .const import (
@@ -64,6 +70,7 @@ from .coordinator import (
 from .errors import raise_write_error
 from .sensor import (
     _all_meal_rows,
+    _attrs_of,
     _enrich_meal,
     _meal_category_id,
     _meal_included_maps,
@@ -944,6 +951,9 @@ async def _get_events(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) 
     return {"events": events}
 
 
+_GET_MEALS_MAX_DAYS = 366
+
+
 async def _get_meals(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> dict:
     """Planned meals between two dates, with slot, recipe and per-date counts.
 
@@ -956,6 +966,11 @@ async def _get_meals(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -
     end: date = data.get("end") or start + timedelta(days=6)
     if end < start:
         raise HomeAssistantError("end must not be before start.")
+    if (end - start).days > _GET_MEALS_MAX_DAYS:
+        # One very large sittings call serves no one: a year is the bound.
+        raise HomeAssistantError(
+            f"get_meals covers at most a year at a time ({_GET_MEALS_MAX_DAYS} days); ask for a narrower range."
+        )
     raw = await api.get_meals(frame_id, start.isoformat(), end.isoformat())
     rows = _data_rows(raw, "meals/sittings")
     categories = await api.get_meal_categories(frame_id)
@@ -972,7 +987,7 @@ async def _get_meals(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -
     # in it is still planned, so it must still read with its real label.
     category_rows = categories.get("data") if isinstance(categories, dict) else None
     labels = {
-        str(c.get("id")): str((c.get("attributes") or {}).get("label") or "")
+        str(c.get("id")): str(_attrs_of(c).get("label") or "")
         for c in (category_rows if isinstance(category_rows, list) else [])
         if isinstance(c, dict) and c.get("id")
     }
@@ -994,7 +1009,9 @@ async def _get_meals(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -
         by_slot[slot] = by_slot.get(slot, 0) + 1
         for d in dates:
             by_date[d] = by_date.get(d, 0) + 1
-        entry = _enrich_meal(m, cats, recipes, slot_names)
+        # `category` agrees with `slot`, including for a slot the household
+        # switched off (no sensor, but its label is the frame's own).
+        entry = _enrich_meal(m, cats, recipes, {**labels, **slot_names})
         entry["slot"] = slot
         entry["dates"] = dates
         meals.append(entry)
