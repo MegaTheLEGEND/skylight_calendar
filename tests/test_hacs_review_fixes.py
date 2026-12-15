@@ -51,7 +51,20 @@ def _handler_only(handler_src: str) -> str:
 
 
 _JOB_NAME = "_read_upload"
-_FS_CALLS = ("is_allowed_path", "is_file", "read_bytes")
+def read_upload_segment(handler_src: str) -> str:
+    """The nested ``_read_upload`` function's own source, nothing else."""
+    src = _handler_only(handler_src)
+    handler = next(n for n in ast.parse(src).body if isinstance(n, ast.AsyncFunctionDef))
+    fn = next(n for n in ast.walk(handler) if isinstance(n, ast.FunctionDef) and n.name == _JOB_NAME)
+    return ast.get_source_segment(src, fn)
+
+
+def handler_without_read_upload(handler_src: str) -> str:
+    """The handler source with the nested job removed (the loop-side code)."""
+    return handler_src.replace(read_upload_segment(handler_src), "")
+
+
+_FS_CALLS = ("is_allowed_path", "is_file", "stat", "read_bytes")  # in this order, inside the job
 
 
 def placement_violations(handler_src: str) -> list[str]:
@@ -133,6 +146,8 @@ def placement_violations(handler_src: str) -> list[str]:
 class UploadMediaEventLoopTests(unittest.TestCase):
     def setUp(self):
         self.src = upload_handler_source()
+        self.job = read_upload_segment(self.src)
+        self.rest = handler_without_read_upload(self.src)
 
     def assert_placement_pinned(self, src: str) -> None:
         self.assertEqual(placement_violations(src), [])
@@ -172,6 +187,28 @@ class UploadMediaEventLoopTests(unittest.TestCase):
         self.assertIn("allowlist_external_dirs", msg)
         self.assertIn("/config/www", msg)
 
+    def test_the_size_cap_is_checked_inside_the_job_before_the_read(self):
+        # read_bytes() must never slurp an oversized file: the size check is a
+        # stat inside the job, raising a plain exception translated outside.
+        self.assert_placement_pinned(self.src)
+        self.assertIn("raise UploadTooLarge(", self.job)
+        self.assertNotIn("UploadTooLarge", self.rest.replace("except UploadTooLarge as err:", ""))
+        self.assertLess(self.job.index("MAX_UPLOAD_BYTES"), self.job.index("path.read_bytes()"))
+        translate_at = self.rest.index("except UploadTooLarge as err:")
+        self.assertIn("raise HomeAssistantError(", self.rest[translate_at : translate_at + 400])
+
+    def test_the_cap_is_fifty_mebibytes_and_documented(self):
+        tree = ast.parse(INIT.read_text(encoding="utf-8"))
+        cap = next(
+            n for n in tree.body
+            if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "MAX_UPLOAD_BYTES" for t in n.targets)
+        )
+        ns: dict = {}
+        exec(compile(ast.Module(body=[cap], type_ignores=[]), str(INIT), "exec"), ns)  # noqa: S102
+        self.assertEqual(ns["MAX_UPLOAD_BYTES"], 50 * 1024 * 1024)
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("50 MB", readme)
+
     def test_the_guard_rejects_every_loop_placement_of_the_checks(self):
         # Negative fixtures: the regressions this pins — the checks on the
         # event loop, in every position, through an alias, or with the job
@@ -189,6 +226,8 @@ class UploadMediaEventLoopTests(unittest.TestCase):
             "                raise UploadPathNotAllowed(str(path))\n"
             "            if not path.is_file():\n"
             "                raise FileNotFoundError(path)\n"
+            "            if path.stat().st_size > MAX_UPLOAD_BYTES:\n"
+            "                raise UploadTooLarge(path.stat().st_size)\n"
             "            return path.read_bytes()\n\n"
         )
         loop_checks = (
@@ -224,6 +263,8 @@ class UploadMediaEventLoopTests(unittest.TestCase):
                 "        def _read_upload() -> bytes:\n"
                 "            if not path.is_file():\n"
                 "                raise FileNotFoundError(path)\n"
+                "            if path.stat().st_size > MAX_UPLOAD_BYTES:\n"
+                "                raise UploadTooLarge(path.stat().st_size)\n"
                 "            return path.read_bytes()\n\n"
             )
             + executor_try
@@ -246,6 +287,8 @@ class UploadMediaEventLoopTests(unittest.TestCase):
             "                raise UploadPathNotAllowed(str(path))\n"
             "            if not path.is_file():\n"
             "                raise FileNotFoundError(path)\n"
+            "            if path.stat().st_size > MAX_UPLOAD_BYTES:\n"
+            "                raise UploadTooLarge(path.stat().st_size)\n"
             "            return path.read_bytes()\n\n"
             "        try:\n"
             "            file_data = await hass.async_add_executor_job(_read_upload)\n"

@@ -248,6 +248,12 @@ _ALLOWED_EXTS = {
     "mp4", "mov", "m4v",
 }
 
+# Home Assistant's protection, not the frame's: the upload is read into memory
+# whole, so refuse anything larger before the first byte is read. The Skylight
+# app enforces its own MAX_UPLOAD_SIZE_MB (2.36.0) whose value is not published;
+# the upload-credentials response states no limit, so S3 would take anything.
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+
 
 class UploadPathNotAllowed(Exception):
     """Raised inside the upload executor job when the path fails the allowlist.
@@ -255,6 +261,17 @@ class UploadPathNotAllowed(Exception):
     It is a plain exception so the job stays free of Home Assistant types and
     the caller translates it into a HomeAssistantError with user-facing advice.
     """
+
+
+class UploadTooLarge(Exception):
+    """Raised inside the upload executor job when the file exceeds MAX_UPLOAD_BYTES.
+
+    Carries the size so the caller can name it; plain, like UploadPathNotAllowed.
+    """
+
+    def __init__(self, size: int) -> None:
+        super().__init__(f"{size} bytes")
+        self.size = size
 
 
 # Every service accepts an optional frame_id; it's only required when more than
@@ -1327,7 +1344,8 @@ def _async_register_services(hass: HomeAssistant) -> None:
         # (hass.config.is_allowed_path does Path.exists() and resolve()), the
         # existence stat and the read — so all three run inside the executor
         # job below, in that order: a disallowed path is refused before it is
-        # ever stat'ed. Path(), expanduser() and suffix are cheap.
+        # ever stat'ed, and an oversized file before it is ever read.
+        # Path(), expanduser() and suffix are cheap.
         path = Path(file_path).expanduser()
 
         def _read_upload() -> bytes:
@@ -1336,6 +1354,10 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 raise UploadPathNotAllowed(str(path))
             if not path.is_file():
                 raise FileNotFoundError(f"File not found: {path}")
+            # Size from the stat, before a single byte is read into memory.
+            size = path.stat().st_size
+            if size > MAX_UPLOAD_BYTES:
+                raise UploadTooLarge(size)
             return path.read_bytes()
 
         ext = path.suffix.lstrip(".").lower() or "jpg"
@@ -1357,6 +1379,11 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 "Put the file in /config/www or your media folder (/media, or "
                 "/config/media on Core), or add its folder to "
                 "homeassistant.allowlist_external_dirs in configuration.yaml."
+            ) from err
+        except UploadTooLarge as err:
+            raise HomeAssistantError(
+                f"{path.name} is {err.size / (1024 * 1024):.1f} MB; uploads are limited to "
+                f"{MAX_UPLOAD_BYTES // (1024 * 1024)} MB."
             ) from err
         except OSError as err:
             raise HomeAssistantError(f"Could not read {path}: {err}") from err

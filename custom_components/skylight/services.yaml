@@ -1,9 +1,10 @@
 upload_media:
   name: Upload media
   description: >-
-    Upload a photo or short video to a Skylight frame. The file must live under
-    a path Home Assistant is allowed to read, such as /config/www or a /media
-    folder, or a path listed in allowlist_external_dirs.
+    Upload a photo or short video (up to 50 MB) to a Skylight frame. The file
+    must live under a path Home Assistant is allowed to read, such as
+    /config/www or a /media folder, or a path listed in
+    allowlist_external_dirs.
   fields:
     file_path:
       name: File path

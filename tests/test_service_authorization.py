@@ -60,8 +60,8 @@ def load_exact_nodes():
     nodes = []
     for node in tree.body:
         if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (node.name in function_names or node.name == '_list_color')) or (
-            isinstance(node, ast.ClassDef) and node.name == 'UploadPathNotAllowed'
-        ) or (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in {'_DEFAULT_LIST_COLOR', '_HEX_RE'} for t in node.targets)):
+            isinstance(node, ast.ClassDef) and node.name in {'UploadPathNotAllowed', 'UploadTooLarge'}
+        ) or (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in {'_DEFAULT_LIST_COLOR', '_HEX_RE', 'MAX_UPLOAD_BYTES'} for t in node.targets)):
             nodes.append(node)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -78,7 +78,7 @@ def load_exact_nodes():
 
 
 class Rig:
-    def __init__(self, scope, *, uid='reader', active=True, admin=False, allowed=(), registry=True, two_frames=False, path_allowed=True, read_error=None, exists=True):
+    def __init__(self, scope, *, uid='reader', active=True, admin=False, allowed=(), registry=True, two_frames=False, path_allowed=True, read_error=None, exists=True, size=1024):
         self.log = []
         self.scope = dict(scope)
         self.uid = uid
@@ -111,6 +111,7 @@ class Rig:
             def __init__(self, value): log.append(('file', 'construct')); self.value = value
             def expanduser(self): log.append(('file', 'expand')); return self
             def is_file(self): log.append(('file', 'stat')); return exists
+            def stat(self): return NS(st_size=size)  # the size cap reads st_size; not logged as I/O
             @property
             def suffix(self): log.append(('file', 'suffix')); return '.jpg'
             @property
@@ -202,6 +203,20 @@ class UploadPathPolicyTests(unittest.IsolatedAsyncioTestCase):
         # Execution-order witness: the allowlist check happens after the job
         # is handed to the executor, i.e. inside the job, not before it.
         self.assertLess(rig.log.index(('executor',)), rig.log.index(('file', 'allowlist')))
+        self.assertIn('upload_media', [x[1] for x in rig.log if x[0] == 'api'])
+
+    async def test_an_oversized_file_is_refused_before_it_is_read(self):
+        rig = Rig(self.scope, uid='owner', admin=True, size=50 * 1024 * 1024 + 1)
+        with self.assertRaises(HomeAssistantError) as ctx:
+            await rig.call('upload_media')
+        self.assertIn('50 MB', str(ctx.exception))
+        self.assertNotIn(('file', 'read'), rig.log)
+        self.assertFalse(any(x[0] == 'api' for x in rig.log), rig.log)
+
+    async def test_a_file_at_the_cap_is_still_uploaded(self):
+        rig = Rig(self.scope, uid='owner', admin=True, size=50 * 1024 * 1024)
+        await rig.call('upload_media')
+        self.assertIn(('file', 'read'), rig.log)
         self.assertIn('upload_media', [x[1] for x in rig.log if x[0] == 'api'])
 
     async def test_a_missing_file_is_a_home_assistant_error_not_a_traceback(self):
