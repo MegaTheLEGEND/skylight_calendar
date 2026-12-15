@@ -195,14 +195,17 @@ def _compact(**fields: Any) -> dict:
 def _jsonapi_doc(resource_type: str, attributes: Mapping[str, Any]) -> dict:
     """Wrap attributes in a JSON:API request document.
 
-    UNVERIFIED. Every remaining caller (create/update list, create task_box
-    item, update chore) came from the skylight-mcp reference, which has no
-    fixtures for any of them. Two endpoints ported from that reference — chore
-    create and reward create — both turned out to want flat bodies instead, so
-    treat this envelope as suspect until a capture confirms it per-endpoint.
+    UNVERIFIED. The one remaining caller (create task_box item) came from the
+    skylight-mcp reference, which has no fixtures for it. Three endpoints
+    ported from that reference wanted flat bodies instead — chore create and
+    reward create (earlier), and list create/update, wire-verified
+    2026-12-15: the server reads an envelope as blank fields on create (422)
+    and answers 200 while changing nothing on update. Treat this envelope as
+    wrong until a capture confirms it for task_box items.
 
-    Confirmed flat: chore create, calendar events, recipes, meal sittings, list
-    items, device PATCH. Inferred flat: reward create/update.
+    Confirmed flat: chore create, calendar events, recipes, meal sittings,
+    list items, device PATCH, list create/update. Inferred flat: reward
+    create/update.
     """
     return {"data": {"type": resource_type, "attributes": dict(attributes)}}
 
@@ -629,20 +632,33 @@ class SkylightAPI:
         return await self._request("GET", f"/api/frames/{_id(frame_id)}/lists")
 
     async def create_list(
-        self, frame_id: str, label: str, kind: str = "to_do", color: str | None = None
+        self, frame_id: str, label: str, kind: str, color: str
     ) -> dict:
-        """Create a list (JSON:API POST). ``kind`` is ``shopping`` or ``to_do``."""
-        doc = _jsonapi_doc("list", {"label": label, "kind": kind, "color": color})
+        """Create a list with a FLAT body.
+
+        Wire-verified 2026-12-15: ``label``, ``kind`` and ``color`` are all
+        required at the top level (a JSON:API envelope reads as blank fields,
+        422). ``kind`` is ``shopping`` or ``to_do``; the colour is a palette
+        hex from ``get_colors()`` — resolve it with the integration's
+        ``_list_color`` before calling. The return is the raw JSON:API
+        document: ``{"data": {"id", "type", "attributes"}}``.
+        """
         return await self._request(
-            "POST", f"/api/frames/{_id(frame_id)}/lists", json_body=doc
+            "POST",
+            f"/api/frames/{_id(frame_id)}/lists",
+            json_body={"label": label, "kind": kind, "color": color},
         )
 
     async def update_list(self, frame_id: str, list_id: str, attributes: dict) -> dict:
-        """Partial update of a list (JSON:API PUT) — ``label``, ``kind``, ``color``."""
+        """Partial update of a list with a FLAT body — ``label``, ``kind``, ``color``.
+
+        With a JSON:API envelope the server answers 200 and changes nothing,
+        so a rename would silently fail (wire-verified 2026-12-15).
+        """
         return await self._request(
             "PUT",
             f"/api/frames/{_id(frame_id)}/lists/{_id(list_id)}",
-            json_body=_jsonapi_doc("list", attributes),
+            json_body=dict(attributes),
         )
 
     async def delete_list(self, frame_id: str, list_id: str) -> None:

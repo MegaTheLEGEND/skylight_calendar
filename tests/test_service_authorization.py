@@ -57,9 +57,9 @@ def load_exact_nodes():
     function_names = {'_resolve_entry', '_resolve_assignees', '_async_authorize_frame_write', '_make_write_handler', '_async_register_services', '_event_window', '_create_event', '_update_event', '_delete_event', '_get_events', '_event_category_ids', '_source_calendar_list', '_resolve_calendar', '_calendar_target', '_get_calendars', '_get_rewards', '_reward_category_id', '_create_chore', '_update_chore', '_complete_chore', '_create_task', '_create_list', '_delete_list', '_delete_chore', '_create_reward', '_redeem_reward', '_star_recipients', '_add_stars', '_remove_stars', '_create_recipe', '_plan_meal', '_add_recipe_to_grocery', '_delete_photo', '_get_photos'}
     nodes = []
     for node in tree.body:
-        if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in function_names) or (
+        if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (node.name in function_names or node.name == '_list_color')) or (
             isinstance(node, ast.ClassDef) and node.name == 'UploadPathNotAllowed'
-        ):
+        ) or (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == '_DEFAULT_LIST_COLOR' for t in node.targets)):
             nodes.append(node)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -86,7 +86,10 @@ class Rig:
             def __getattr__(self, method):
                 async def invoke(*args, **kwargs):
                     log.append(('api', method, args, kwargs))
-                    return {'data': [{'id':'12345', 'attributes': {'status':'pending', 'up_for_grabs':True}}]} if method == 'get_chores' else {'data': [{'id':'fake-person', 'attributes': {'label':'Alex', 'linked_to_profile':True}}]} if method == 'get_categories' else {'data': {'message_ids': ['fake']}}
+                    if method == 'get_chores': return {'data': [{'id':'12345', 'attributes': {'status':'pending', 'up_for_grabs':True}}]}
+                    if method == 'get_categories': return {'data': [{'id':'fake-person', 'attributes': {'label':'Alex', 'linked_to_profile':True}}]}
+                    if method == 'get_colors': return {'data': [{'name': 'Cyan', 'hex': '#A8D4D3'}]}  # create_list resolves its colour first
+                    return {'data': {'message_ids': ['fake']}}
                 return invoke
         class Coordinator:
             async def async_request_refresh(self): log.append(('refresh',))
@@ -227,7 +230,9 @@ def add_case(service, scenario, kwargs, denied):
             await rig.call(service)
             calls = [x[1] for x in rig.log if x[0] == 'api']
             self.assertIn(EXPECTED_METHODS[service], calls)
-            for effect in (x for x in rig.log if x[0] == 'api'):
+            # Every frame-scoped call must target frame_a; the account-wide
+            # palette lookup (create_list's colour) takes no frame argument.
+            for effect in (x for x in rig.log if x[0] == 'api' and x[2]):
                 if service == 'upload_media':
                     self.assertEqual(effect[3]['frame_ids'], ['frame_a'])
                 else:

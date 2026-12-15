@@ -1079,9 +1079,51 @@ async def _create_task(api: SkylightAPI, frame_id: str, data: Mapping[str, Any])
     )
 
 
+_DEFAULT_LIST_COLOR = "Cyan"
+
+
+async def _list_color(api: SkylightAPI, color: str | None) -> str:
+    """Resolve a list colour to a palette hex from ``GET /api/colors``.
+
+    The server refuses a list without a colour (422 "Color can't be blank"),
+    and the palette is what the Skylight app offers for lists, so a colour is
+    a palette name or hex, case-insensitive; anything else is refused before
+    a request is made. No colour means Cyan, or the first palette entry if
+    Skylight ever drops Cyan.
+    """
+    try:
+        palette = await api.get_colors()
+    except (SkylightAPIError, SkylightAuthError, HomeAssistantError) as err:
+        raise HomeAssistantError(f"Could not read the Skylight colour palette: {err}") from err
+    entries = palette.get("data", []) if isinstance(palette, dict) else palette
+    by_key: dict[str, str] = {}
+    names: list[str] = []
+    for entry in entries or []:
+        attrs = entry.get("attributes", entry) if isinstance(entry, dict) else None
+        if not attrs or not attrs.get("name") or not attrs.get("hex"):
+            continue
+        by_key[str(attrs["name"]).lower()] = attrs["hex"]
+        by_key[str(attrs["hex"]).lower()] = attrs["hex"]
+        names.append(str(attrs["name"]))
+    if not by_key:
+        raise HomeAssistantError("Skylight returned an empty colour palette; cannot pick a list colour")
+    if color is None or not str(color).strip():
+        return by_key.get(_DEFAULT_LIST_COLOR.lower()) or next(iter(by_key.values()))
+    resolved = by_key.get(str(color).strip().lower())
+    if resolved is None:
+        raise HomeAssistantError(
+            f"Color '{color}' is not in the Skylight palette. Use a palette name or hex value: "
+            + ", ".join(names)
+        )
+    return resolved
+
+
 async def _create_list(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> None:
     await api.create_list(
-        frame_id, label=data["label"], kind=data["kind"], color=data.get("color")
+        frame_id,
+        label=data["label"],
+        kind=data["kind"],
+        color=await _list_color(api, data.get("color")),
     )
 
 

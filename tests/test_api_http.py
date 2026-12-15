@@ -115,6 +115,32 @@ def fake_skylight(log):
                                   "meta": {"has_next": True, "next_page_token": "t2",
                                            "current_page_token": "__START__"}})
 
+    async def create_list(request):
+        # Wire-verified 2026-12-15: lists want a FLAT body. The JSON:API
+        # envelope the client used to send reads as blank fields (422), and
+        # colour is required — missing or null is refused. So is no body at all.
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 - not JSON: blank fields
+            body = {}
+        log.append((request.method, request.path, body, request.headers.get("Authorization")))
+        # The server does not unwrap a JSON:API document: it reads blank fields.
+        attrs = {} if "data" in body else body
+        errors = [f"{field.title()} can't be blank" for field in ("label", "kind", "color") if not attrs.get(field)]
+        if not attrs.get("color"):
+            errors.append("Color is invalid")
+        if errors:
+            return web.json_response({"errors": errors}, status=422)
+        return web.json_response({"data": {"id": "7001", "type": "list", "attributes": attrs}})
+
+    async def update_list(request):
+        # A JSON:API envelope here is accepted and silently ignored: 200, the
+        # list unchanged. Only the flat body's attributes come back applied.
+        body = await request.json()
+        log.append((request.method, request.path, body, request.headers.get("Authorization")))
+        attrs = {} if "data" in body else body
+        return web.json_response({"data": {"id": request.match_info["list"], "type": "list", "attributes": attrs}})
+
     app = web.Application()
     app.router.add_put("/api/frames/{frame}/chores/{chore}/completions", completions)
     app.router.add_put("/api/frames/{frame}/chores/{chore}", update)
@@ -122,6 +148,8 @@ def fake_skylight(log):
     app.router.add_post("/api/frames/{frame}/devices/{device}/{action}", device_action)
     app.router.add_delete("/api/frames/{frame}/messages/{id}", delete_message)
     app.router.add_get("/api/frames/{frame}/messages", messages)
+    app.router.add_post("/api/frames/{frame}/lists", create_list)
+    app.router.add_put("/api/frames/{frame}/lists/{list}", update_list)
     return app
 
 
