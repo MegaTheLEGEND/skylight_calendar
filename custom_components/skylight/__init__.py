@@ -200,17 +200,25 @@ def _tokens_only_changed(
 async def _optional_first_refresh(coordinator: Any, what: str) -> None:
     """First refresh of an optional platform's coordinator.
 
-    Only ``ConfigEntryNotReady`` is tolerated — a timeout or an API error on a
-    platform the entry can live without — and it is logged at WARNING with the
-    reason, not hidden at DEBUG. ``ConfigEntryAuthFailed`` and anything
-    unexpected propagate: an auth failure has to become a re-auth prompt, and
-    a bug should fail setup loudly rather than leave a half-alive entry.
+    Only ``ConfigEntryNotReady`` is tolerated — Home Assistant's "try again
+    later" for a coordinator whose first fetch failed — and it is logged at
+    WARNING with the reason, not hidden at DEBUG. (For the photos feed a 5xx,
+    a timeout or a non-JSON body never gets here: that coordinator returns an
+    empty list instead. For Buddies an API error becomes UpdateFailed →
+    NotReady, which is what this tolerates.) ``ConfigEntryAuthFailed`` and
+    anything unexpected propagate: an auth failure has to become a re-auth
+    prompt, and a bug should fail setup loudly rather than leave a half-alive
+    entry.
     """
     try:
         await coordinator.async_config_entry_first_refresh()
     except ConfigEntryNotReady as err:
+        # HA raises a message-less NotReady with the real error chained as
+        # __cause__; name that rather than a generic translation string.
         _LOGGER.warning(
-            "Initial %s refresh failed — continuing without it for now: %s", what, err
+            "Initial %s refresh failed — continuing without it for now: %s",
+            what,
+            err.__cause__ or err,
         )
 
 
