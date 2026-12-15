@@ -108,7 +108,7 @@ def fake_skylight(log):
         # paging under "meta" (has_next / next_page_token). Validator like a CDN:
         # 304 when If-None-Match matches, so the client's cache path is exercised.
         token = request.query.get("page_token")
-        log.append((request.method, request.path, request.query, request.headers.get("Authorization")))
+        log.append((request.method, request.path, request.query, request.headers.get("If-None-Match")))
         if request.headers.get("If-None-Match") == '"messages-v1"':
             return web.Response(status=304, headers={"ETag": '"messages-v1"'})
         if token == "t2":
@@ -158,9 +158,10 @@ def fake_skylight(log):
 
     async def html(request):
         # A 200 that is not JSON: a captive portal, an HTML maintenance page,
-        # a WAF interstitial. Statuses lie; bodies tell.
-        log.append((request.method, request.path, await request.text(), request.headers.get("Authorization")))
-        return web.Response(text="<html>maintenance</html>", content_type="text/html")
+        # a WAF interstitial. Statuses lie; bodies tell. Sends an ETag like a
+        # CDN would, so a client that cached before parsing would be caught.
+        log.append((request.method, request.path, request.headers.get("If-None-Match"), request.headers.get("Authorization")))
+        return web.Response(text="<html>maintenance</html>", content_type="text/html", headers={"ETag": "\"portal-v1\""})
 
     async def not_modified(request):
         # honours If-None-Match like the real CDN: 304 when the validator matches
@@ -180,8 +181,13 @@ def fake_skylight(log):
 
     async def oauth(request):
         log.append((request.method, request.path, await request.text(), None))
-        if request.query.get("shape") == "list":
+        shape = request.query.get("shape")
+        if shape == "list":
             return web.json_response([])
+        if shape == "junk":
+            # valid token JSON with trailing junk: still not parseable, and the
+            # body holds a live token that must never reach a log
+            return web.Response(text='{"access_token": "SECRET-ACCESS", "refresh_token": "SECRET-REFRESH"}<br/>Notice: undefined index', content_type="text/html")
         return web.Response(text="<html>sign in</html>", content_type="text/html")
 
     app.router.add_get("/api/html", html)
@@ -386,6 +392,10 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(self.mod.SkylightAPIError):
             await self.api._request("GET", "/api/html", cacheable=True)
         self.assertEqual(self.api._etags, {})
+        # and the next request is unconditional: no validator was kept
+        with self.assertRaises(self.mod.SkylightAPIError):
+            await self.api._request("GET", "/api/html", cacheable=True)
+        self.assertEqual([e[2] for e in self.log if e[1] == "/api/html"], [None, None])
 
     async def test_a_304_serving_a_cached_body_still_parses(self):
         # Sanity for the cache path: a good body is cached and replayed on 304.
@@ -393,6 +403,10 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.api._etags)
         again = await self.api._request("GET", "/api/frames/f1/messages", cacheable=True)
         self.assertEqual([i["id"] for i in again["data"]], [i["id"] for i in first["data"]])
+        # the second request was conditional and the server answered 304 — the
+        # replay came from the cache, not from a fresh 200
+        validators = [e[3] for e in self.log if e[1] == "/api/frames/f1/messages"]
+        self.assertEqual(validators, [None, '"messages-v1"'])
 
     async def test_mis_shaped_upload_credentials_are_an_api_error(self):
         for shape in ("missing", "flat", "list"):
@@ -418,6 +432,63 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(self.mod.SkylightAuthError) as ctx:
             await self.api._refresh_access_token()
         self.assertIn("OAuth refresh", str(ctx.exception))
+
+    async def test_an_oauth_error_never_echoes_a_token(self):
+        # Valid token JSON plus trailing junk does not parse; the body holds
+        # live tokens, so the error must describe it, not print it.
+        self.mod.OAUTH_URL = self.mod.OAUTH_URL + "?shape=junk"
+        with self.assertRaises(self.mod.SkylightAuthError) as ctx:
+            await self.api._refresh_access_token()
+        self.assertIn("non-JSON", str(ctx.exception))
+        self.assertNotIn("SECRET", str(ctx.exception))
+        with self.assertRaises(self.mod.SkylightAuthError) as ctx2:
+            await self.mod.exchange_authorization_code(self.session, "code", "fp")
+        self.assertNotIn("SECRET", str(ctx2.exception))
+        self.assertIn("Code exchange", str(ctx2.exception))
+
+    async def test_the_code_exchange_surfaces_an_html_page_as_an_auth_error(self):
+        # The config flow lands here after a re-auth prompt; it must not traceback.
+        for shape in (None, "list"):
+            with self.subTest(shape=shape):
+                self.mod.OAUTH_URL = self._old_oauth.replace("OAUTH", "") if False else self.mod.OAUTH_URL.split("?")[0] + (f"?shape={shape}" if shape else "")
+                with self.assertRaises(self.mod.SkylightAuthError) as ctx:
+                    await self.mod.exchange_authorization_code(self.session, "code", "fp")
+                self.assertIn("Code exchange", str(ctx.exception))
+        self.mod.OAUTH_URL = self._old_oauth
+
+    async def test_a_present_but_null_refresh_token_keeps_the_old_one(self):
+        def fake_json(text, what):
+            return {"access_token": "new", "refresh_token": None}
+        orig = self.mod._oauth_json
+        self.mod._oauth_json = fake_json
+        try:
+            await self.api._refresh_access_token()
+        finally:
+            self.mod._oauth_json = orig
+        self.assertEqual(self.api._access_token, "new")
+        self.assertEqual(self.api._refresh_token, "refresh")
+
+    async def test_a_credentials_field_of_the_wrong_type_is_an_api_error(self):
+        async def shaped():
+            return {"data": {"credentials": {"access_key_id": "a", "secret_access_key": "s", "session_token": "t"}, "bucket": "b", "region": "r", "key_prefix": None}}
+        self.api.get_cloud_upload_credentials = shaped  # type: ignore[method-assign]
+        with self.assertRaises(self.mod.SkylightAPIError) as ctx:
+            await self.api.upload_media(["f1"], b"bytes", "jpg", "image/jpeg")
+        self.assertIn("malformed", str(ctx.exception))
+
+    async def test_a_collection_200_of_the_wrong_shape_is_an_api_error(self):
+        for path, call in (("/api/frames", self.api.get_frames), ("/api/frames/f1/devices", lambda: self.api.get_devices("f1"))):
+            with self.subTest(path=path):
+                async def list_body(method, p, **kw):
+                    return await self.api._request("GET", "/api/frames/f1/messages?page_token=t2") if False else []
+                orig = self.api._request
+                self.api._request = list_body  # type: ignore[method-assign]
+                try:
+                    with self.assertRaises(self.mod.SkylightAPIError) as ctx:
+                        await call()
+                    self.assertIn("unexpected shape", str(ctx.exception))
+                finally:
+                    self.api._request = orig
 
 
 if __name__ == "__main__":
