@@ -219,6 +219,17 @@ class ApiHttpTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(path=good):
                 self.assertIsNotNone(self.mod._PATH_RE.fullmatch(good))
 
+    async def test_real_paths_reach_the_server_through_the_boundary(self):
+        # Beyond the regex: the boundary itself admits real path shapes. The
+        # fake server has no such POST routes, so a 404 or 405 proves the
+        # request went out — the boundary would have refused with a different
+        # message and no request.
+        for good in ("/api/frames/f1/lists", "/api/frames/f1/chores/create_multiple",
+                     "/api/frames/f1/meals/recipes/12345-2026-11-11-1400/add_to_grocery_list"):
+            with self.subTest(path=good), self.assertRaises(self.mod.SkylightAPIError) as ctx:
+                await self.api._request("POST", good)
+            self.assertRegex(str(ctx.exception), r"→ 4\d\d:")
+
     async def test_delete_photo_deletes_the_message_resource(self):
         await self.api.delete_message("f1", "1111111")
         self.assertEqual(self.log[0][:3], ("DELETE", "/api/frames/f1/messages/1111111", None))
