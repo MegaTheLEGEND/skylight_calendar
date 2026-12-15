@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import SkylightAPI, SkylightAPIError, SkylightAuthError, _plus_status
+from .api import SkylightAPI, SkylightAPIError, SkylightAuthError, _frame_plus
 from .const import (
     CALENDAR_SCAN_INTERVAL,
     DOMAIN,
@@ -460,11 +460,12 @@ class SkylightFrameCoordinator(DataUpdateCoordinator):
         result: dict[str, Any] = {"device_id": primary["id"], "attributes": primary["attributes"]}
         # Calendar Plus status rides along on the frame's poll (best effort: the
         # device read above already validated auth, so a failure here is only
-        # the sensor going unknown until the next poll).
+        # the sensor going unknown until the next poll). It comes from the
+        # frames payload, not plus_access — see api._frame_plus.
         try:
-            result["plus_access"] = _plus_status(await self.api.get_plus_access())
+            result["plus"] = _frame_plus(await self.api.get_frames(), self.frame_id)
         except (SkylightAPIError, SkylightAuthError) as err:
-            _LOGGER.debug("plus_access fetch failed: %s", err)
+            _LOGGER.debug("frames fetch for Plus status failed: %s", err)
         return result
 
 

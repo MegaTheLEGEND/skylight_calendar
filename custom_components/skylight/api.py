@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping
 import json as _json
 import logging
 import re as _re
+from collections.abc import Awaitable, Callable, Mapping
+from datetime import UTC
 from typing import Any
 
 import aiohttp
@@ -56,7 +57,7 @@ def _sigv4_sign(
     import hashlib
     import hmac
     import uuid as _uuid
-    from datetime import datetime, timezone
+    from datetime import datetime
     from urllib.parse import quote, urlparse
 
     parsed = urlparse(url)
@@ -64,7 +65,7 @@ def _sigv4_sign(
     path = parsed.path or "/"
     query = parsed.query
 
-    now = datetime.now(tz=timezone.utc)
+    now = datetime.now(tz=UTC)
     amz_date = now.strftime("%Y%m%dT%H%M%SZ")
     date_stamp = now.strftime("%Y%m%d")
     payload_hash = hashlib.sha256(body).hexdigest()
@@ -203,41 +204,28 @@ def _data_rows(resp: Any, what: str) -> list[dict]:
     return [row for row in rows if isinstance(row, dict)]
 
 
-def _plus_status(resp: Any) -> dict[str, Any]:
-    """Normalise ``GET /api/plus_access`` (account-level) into a small status.
+def _frame_plus(frames: Any, frame_id: str) -> dict[str, Any] | None:
+    """The frame's Calendar Plus status from the ``GET /api/frames`` payload.
 
-    Wire shape: ``{"data": {"subscriptions": [{"id", "type", "attributes":
-    {"status", "plus_type", "renewal_cadence", "billing_provider",
-    "manageable"}}], "shares": [], "bundle_entitlement": {"available": bool},
-    "self_serve_trial_eligibility": {"assistant": bool}}}``. ``active`` means
-    at least one subscription has status ``active`` — nothing is inferred from
-    the other keys, they are reported as attributes only. A 200 whose shape is
-    not that document is an API error (never a traceback); odd members inside
-    it are dropped.
+    That payload carries ``plus`` / ``trialing`` / ``trial_expires_at`` /
+    ``plus_trial_offers`` — what the app shows. (``GET /api/plus_access`` is
+    NOT the source: it answers an empty subscriptions list to the
+    integration's token even for a Plus household — live-proven 2026-12-15.)
+    ``None`` when the frame is not in the list: unknown, not "off". Odd
+    members are read defensively, never as a traceback.
     """
-    if not isinstance(resp, dict) or not isinstance(resp.get("data"), dict):
-        raise SkylightAPIError(
-            f"plus_access → 200 with an unexpected shape (data is {type(resp.get('data') if isinstance(resp, dict) else resp).__name__})"
-        )
-    data = resp["data"]
-    subs_raw = data.get("subscriptions", [])
-    subs = [
-        sub["attributes"]
-        for sub in (subs_raw if isinstance(subs_raw, list) else [])
-        if isinstance(sub, dict) and isinstance(sub.get("attributes"), dict)
-    ]
-    active = [s for s in subs if s.get("status") == "active"]
-    entitlement = data.get("bundle_entitlement")
-    trial = data.get("self_serve_trial_eligibility")
-    return {
-        "active": bool(active),
-        "subscriptions": [
-            {k: s.get(k) for k in ("status", "plus_type", "renewal_cadence", "billing_provider", "manageable")}
-            for s in subs
-        ],
-        "bundle_entitlement": entitlement.get("available") if isinstance(entitlement, dict) else None,
-        "assistant_trial_eligible": trial.get("assistant") if isinstance(trial, dict) else None,
-    }
+    for item in (frames if isinstance(frames, list) else []):
+        if not isinstance(item, dict) or str(item.get("id")) != str(frame_id):
+            continue
+        offers = item.get("plus_trial_offers")
+        expires = item.get("trial_expires_at")
+        return {
+            "active": item.get("plus") is True,
+            "trialing": item.get("trialing") is True,
+            "trial_expires_at": expires if isinstance(expires, str) else None,
+            "trial_offers": [o for o in offers if isinstance(o, dict)] if isinstance(offers, list) else [],
+        }
+    return None
 
 
 def _oauth_json(text: str, what: str) -> dict:
@@ -561,7 +549,7 @@ class SkylightAPI:
                     await self._token_update_cb(
                         new_access, new_refresh, self._device_fingerprint
                     )
-                except Exception:  # noqa: BLE001
+                except Exception:
                     _LOGGER.exception("Token persistence callback failed")
 
     # ── Endpoints ───────────────────────────────────────────────────────
@@ -580,7 +568,19 @@ class SkylightAPI:
             attrs = _attrs(item)
             name = attrs.get("household_name") or attrs.get("name")
             if fid:
-                out.append({"id": str(fid), "name": name or f"Skylight Frame {fid}"})
+                out.append(
+                    {
+                        "id": str(fid),
+                        "name": name or f"Skylight Frame {fid}",
+                        # The frame's Calendar Plus status (what the app shows)
+                        "plus": attrs.get("plus") is True,
+                        "trialing": attrs.get("trialing") is True,
+                        "trial_expires_at": attrs.get("trial_expires_at"),
+                        "plus_trial_offers": attrs.get("plus_trial_offers")
+                        if isinstance(attrs.get("plus_trial_offers"), list)
+                        else [],
+                    }
+                )
         return out
 
     async def get_frame(self, frame_id: str) -> dict:
@@ -732,14 +732,6 @@ class SkylightAPI:
         await self._request(
             "DELETE", f"/api/frames/{_id(frame_id)}/calendar_events/{_id(event_id)}"
         )
-
-    async def get_plus_access(self) -> dict:
-        """The account's Calendar Plus subscriptions (account-level, no frame id).
-
-        Cacheable: the web app revalidates this one (a 304 is in the
-        2026-12-14 HAR), so the ETag path applies.
-        """
-        return await self._request("GET", "/api/plus_access", cacheable=True)
 
     async def get_source_calendars(self, frame_id: str) -> dict:
         return await self._request(

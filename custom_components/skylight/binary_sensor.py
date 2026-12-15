@@ -66,12 +66,13 @@ async def async_setup_entry(
 class SkylightCalendarPlusBinarySensor(
     CoordinatorEntity[SkylightFrameCoordinator], BinarySensorEntity
 ):
-    """Whether the account has an active Skylight Calendar Plus subscription.
+    """Whether the frame has Skylight Calendar Plus, as the frame payload reports it.
 
     Observed, not controllable: a diagnostic binary sensor (docs/design.md,
     rung 1). Skylight gates star removal on Plus; this entity lets an
     automation check before trying. Unknown until the first poll that could
-    read it.
+    read it, and unknown (not off) when the frame is missing from the
+    account's frames.
     """
 
     _attr_has_entity_name = True
@@ -96,16 +97,16 @@ class SkylightCalendarPlusBinarySensor(
 
     @property
     def is_on(self) -> bool | None:
-        plus = (self.coordinator.data or {}).get("plus_access")
+        plus = (self.coordinator.data or {}).get("plus")
         return None if plus is None else bool(plus.get("active"))
 
     @property
     def extra_state_attributes(self) -> dict[str, object]:
-        plus = (self.coordinator.data or {}).get("plus_access") or {}
+        plus = (self.coordinator.data or {}).get("plus") or {}
         return {
-            "subscriptions": plus.get("subscriptions") or [],
-            "bundle_entitlement": plus.get("bundle_entitlement"),
-            "assistant_trial_eligible": plus.get("assistant_trial_eligible"),
+            "trialing": plus.get("trialing"),
+            "trial_expires_at": plus.get("trial_expires_at"),
+            "trial_offers": plus.get("trial_offers") or [],
         }
 
 
