@@ -127,10 +127,9 @@ class FakeSkylight:
         if self.login_redirect is not None:
             status, location = self.login_redirect
             self.login_redirect = None  # redirect only once, like a real login would
-            raise {
-                301: web.HTTPMovedPermanently, 302: web.HTTPFound, 303: web.HTTPSeeOther,
-                307: web.HTTPTemporaryRedirect, 308: web.HTTPPermanentRedirect,
-            }[status](location)
+            # a raw header, not an HTTPException: aiohttp validates a redirect
+            # exception's Location, and the tests need to send malformed ones
+            return web.Response(status=status, headers={"Location": location})
         raise web.HTTPFound(sess.pop("return_to", "/"))
 
     async def token(self, request: web.Request) -> web.Response:

@@ -94,7 +94,13 @@ def _sign_in_form(html: str) -> _Form | None:
     parser = _FormParser()
     parser.feed(html)
     for form in parser.forms:
-        path = _up.urlparse(form.action).path
+        try:
+            path = _up.urlparse(form.action).path
+        except ValueError:
+            # A bracketed or otherwise unparseable action is not Skylight's
+            # sign-in form; a bare ValueError here would escape as a traceback
+            # instead of the documented browser fallback.
+            continue
         if path.rstrip("/") == _SESSION_PATH and "password" in form.types:
             return form
     return None
@@ -204,8 +210,13 @@ async def _follow(
                 location = resp.headers.get("Location")
                 if not location:
                     raise SkylightLoginError(f"HTTP {resp.status} without a Location")
-                location = _up.urljoin(str(resp.url), location)
-                code = _code_from(location, redirect_uri)
+                try:
+                    location = _up.urljoin(str(resp.url), location)
+                    code = _code_from(location, redirect_uri)
+                except ValueError as err:
+                    # A bracketed or otherwise unparseable Location. Say so as
+                    # a sign-in error so the browser fallback still triggers.
+                    raise SkylightLoginError(f"HTTP {resp.status} redirect to an unparseable location") from err
                 if code:
                     return code, location, ""
                 carries_body = "data" in kwargs
@@ -255,7 +266,14 @@ async def async_fetch_authorization_code(
         fields = dict(form.inputs)
         fields["email"] = email
         fields["password"] = password
-        action = _up.urljoin(page_url, form.action)
+        if any(ch in form.action for ch in "\x00\t\r\n"):
+            # Checked on the raw attribute: urljoin strips TAB/CR/LF before a
+            # URL check could see them.
+            raise SkylightLoginError("Refusing to post the sign-in to a URL with control characters")
+        try:
+            action = _up.urljoin(page_url, form.action)
+        except ValueError as err:
+            raise SkylightLoginError("Refusing to post the sign-in to an unparseable URL") from err
         reason = _signin_refusal(action, _SIGNIN_HOSTS, _SIGNIN_SCHEMES)
         if reason is not None:
             # Never hand the password to a host Skylight didn't name. Name

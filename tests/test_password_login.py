@@ -110,10 +110,10 @@ class PasswordLoginTests(unittest.IsolatedAsyncioTestCase):
     async def test_password_never_in_error_text(self):
         for mode in ("no_form", "deny", "consent"):
             self.fake.mode = mode
-            try:
+            # assertRaises, not a bare try/except: a mode that stops raising must fail
+            with self.assertRaises(self.mod.SkylightLoginError) as ctx:
                 await self.sign_in()
-            except self.mod.SkylightLoginError as err:
-                self.assertNotIn(fake_mod.PASSWORD, str(err))
+            self.assertNotIn(fake_mod.PASSWORD, str(ctx.exception))
 
     def test_parser_finds_only_the_password_form(self):
         parse = self.mod._sign_in_form
@@ -275,6 +275,30 @@ class OriginPinTests(unittest.IsolatedAsyncioTestCase):
                             fresh, email=fake_mod.EMAIL, password=fake_mod.PASSWORD,
                             authorize_url=self.url, redirect_uri=fake_mod.REDIRECT_URI,
                         )
+
+    async def test_a_bracketed_form_action_is_a_login_error_not_a_traceback(self):
+        # The documented contract: anything unexpected is a SkylightLoginError,
+        # so setup falls back to the browser. urlparse raises on this one.
+        for action in ("https://[ourskylight.com]/auth/session", "https://[127.0.0.1]/auth/session"):
+            with self.subTest(action=action):
+                self.fake.form_action = action
+                with self.assertRaises(self.mod.SkylightLoginError):
+                    await self.sign_in()
+                self.assertEqual(self.fake.posted, [])
+
+    async def test_a_bracketed_redirect_location_is_a_login_error_not_a_traceback(self):
+        for location in ("https://[ourskylight.com]/x", "https://[evil.example/x", "https://[::ffff:evil.example]/x"):
+            with self.subTest(location=location):
+                self.fake.login_redirect = (307, location)
+                self.fake.posted.clear()
+                async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as fresh:
+                    with self.assertRaises(self.mod.SkylightLoginError) as ctx:
+                        await self.mod.async_fetch_authorization_code(
+                            fresh, email=fake_mod.EMAIL, password=fake_mod.PASSWORD,
+                            authorize_url=self.url, redirect_uri=fake_mod.REDIRECT_URI,
+                        )
+                self.assertIn("unparseable location", str(ctx.exception))
+                self.assertEqual(len(self.fake.posted), 1)  # the legitimate POST only
 
     async def test_a_two_hop_chain_that_leaves_the_origin_on_hop_two_is_refused(self):
         self.fake.login_redirect = (307, f"{self.base}/hop")
