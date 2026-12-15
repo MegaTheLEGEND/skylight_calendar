@@ -385,6 +385,20 @@
         }
       }
     },
+    "delete_photo": {
+      "name": "Delete photo",
+      "description": "Permanently delete one uploaded photo or video from the frame. Find the message ID with the Get photos action, or in the id attribute of the latest-photo image entity. Like Upload media, this needs an administrator when a signed-in user runs it.",
+      "fields": {
+        "message_id": {
+          "name": "Message ID",
+          "description": "ID of the photo or video to delete, from the Get photos action."
+        },
+        "frame_id": {
+          "name": "Frame ID",
+          "description": "Target frame ID. Only required when multiple Skylight frames are configured. When omitted, the single configured frame is used."
+        }
+      }
+    },
     "delete_chore": {
       "name": "Delete chore",
       "description": "Permanently delete a chore, including every occurrence of a recurring chore. The only way to remove an up-for-grabs chore, which has no family member's to-do list to remove it from.",
@@ -513,6 +527,20 @@
       "name": "Get calendars",
       "description": "List the calendars connected to the frame. Sync to calendar accepts the ones marked editable.",
       "fields": {
+        "frame_id": {
+          "name": "Frame ID",
+          "description": "Target frame ID. Only required when multiple Skylight frames are configured. When omitted, the single configured frame is used."
+        }
+      }
+    },
+    "get_photos": {
+      "name": "Get photos",
+      "description": "List the photos and videos on the frame with their IDs, newest first, to find the message ID for the Delete photo action. Returns data: photos (id, caption, created_at, asset_type, status, sender_id), count, and has_more, which means more may exist beyond the limit.",
+      "fields": {
+        "limit": {
+          "name": "Limit",
+          "description": "Maximum number of photos to return, between 1 and 100."
+        },
         "frame_id": {
           "name": "Frame ID",
           "description": "Target frame ID. Only required when multiple Skylight frames are configured. When omitted, the single configured frame is used."

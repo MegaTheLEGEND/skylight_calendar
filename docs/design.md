@@ -59,7 +59,7 @@ Two tie-breakers:
 |---|---|---|---|---|
 | Sleep now / wake now | button, switch or service? | 2 | `switch.<frame>_sleeping`: state from the device's `currently_sleeping`, turn on → `start_sleep`, turn off → `end_sleep`. The state persists after the press, and an alarm automation is a plain `switch.turn_on` / `turn_off`. | decided, not yet shipped |
 | Meals over a date range | sensor or service? | 5 | `skylight.get_meals` response service with `start` and `end`; the `all_meals` sensor remains the fixed-window summary. | decided, not yet shipped |
-| Delete an uploaded photo | service or entity? | 6 | `skylight.delete_photo` (photos are not entities), paired with a `skylight.get_photos` response service on rung 5 to find identifiers. | decided, not yet shipped |
+| Delete an uploaded photo | service or entity? | 6 | `skylight.delete_photo` (photos are not entities; administrator-only, like `upload_media`), paired with a `skylight.get_photos` response service on rung 5 to find identifiers. | shipped in v3.5.0 |
 | Calendar Plus status | sensor or switch? | 1 | `binary_sensor` in the diagnostic category: observed, not controllable. | decided, not yet shipped |
 | Complete a chore | service or to-do platform? | 4 / 6 | Chores are `todo` entities, so `todo.update_item` completes them. `skylight.complete_chore` stays because it carries an assignee and a completion date the to-do services cannot. | shipped |
 | Frame settings | service or entity? | 2 | Every writable setting the frame reports is a control entity (number, select, time or switch), never a `set_*` service. | shipped |

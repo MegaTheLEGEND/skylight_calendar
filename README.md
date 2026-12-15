@@ -364,6 +364,7 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 | `skylight.upload_media` | Send a photo or short video to the frame. See [Uploading photos and videos](#uploading-photos-and-videos). |
 | `skylight.create_event` | Add a calendar event, optionally for one or more family members. `calendar` puts it on a connected calendar instead of the frame's own. See [Creating calendar events](#creating-calendar-events). |
 | `skylight.get_calendars` | List the calendars connected to the frame (name, account, IDs and whether each is editable), for the `calendar` field. Returns data. |
+| `skylight.get_photos` | List the photos and videos on the frame with their IDs, newest first, to find the `message_id` for `delete_photo`. Returns data. |
 | `skylight.get_events` | List events with their IDs and family members. Returns data. |
 | `skylight.update_event` | Change an event's title, time, notes, place or family members. |
 | `skylight.delete_event` | Permanently delete one event. |
@@ -374,6 +375,7 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 | `skylight.create_task` | Add an unscheduled item to the Task Box. |
 | `skylight.create_list` | Create a shopping or to-do list. |
 | `skylight.delete_list` | Permanently delete a list and its items. |
+| `skylight.delete_photo` | Permanently delete one uploaded photo or video from the frame. |
 | `skylight.create_reward` | Add a reward that can be bought with stars. Skylight stores one reward per family member, so this creates one per ID given. |
 | `skylight.get_rewards` | List rewards with their IDs, star cost and family member, to find the `reward_id` and `category_id` for `redeem_reward`. Returns data. |
 | `skylight.redeem_reward` | Spend a family member's stars on a reward. |
@@ -381,9 +383,9 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 | `skylight.plan_meal` | Put a recipe in a meal slot on a given day. |
 | `skylight.add_recipe_to_grocery_list` | Add a recipe's ingredients to the default grocery list. |
 
-**Who can run them.** When a signed-in Home Assistant user runs an action (from Developer Tools, a dashboard button and so on), that user needs control of the frame's calendar entity, and `upload_media` also needs an administrator. Calls with no user attached, such as most automations, are allowed.
+**Who can run them.** When a signed-in Home Assistant user runs an action (from Developer Tools, a dashboard button and so on), that user needs control of the frame's calendar entity, and `upload_media` and `delete_photo` also need an administrator. Calls with no user attached, such as most automations, are allowed.
 
-**Finding IDs.** Family member `category_id`s, meal slot `meal_category_id`s and `recipe_id`s are in the sensor attributes above. For example, `sensor.<frame>_chores_today` lists each chore's `assignee_id`, and `sensor.<frame>_meals_today` shows each meal's recipe and slot. Meal slot IDs differ per account, so don't copy one from another household: each Breakfast/Lunch/Dinner/Snack sensor shows its own as `category_id`. A list's `list_id` is the last part of the matching todo entity's unique ID.
+**Finding IDs.** Family member `category_id`s, meal slot `meal_category_id`s and `recipe_id`s are in the sensor attributes above. For example, `sensor.<frame>_chores_today` lists each chore's `assignee_id`, and `sensor.<frame>_meals_today` shows each meal's recipe and slot. Meal slot IDs differ per account, so don't copy one from another household: each Breakfast/Lunch/Dinner/Snack sensor shows its own as `category_id`. A list's `list_id` is the last part of the matching todo entity's unique ID. A photo or video's `message_id` comes from `skylight.get_photos`, or the `id` attribute of `image.<frame>_latest_photo` for the newest one.
 
 ```yaml
 # Plan Tuesday's dinner and send the ingredients to the grocery list
@@ -529,6 +531,16 @@ actions:
 Captions only appear on frames with Skylight Plus. Free accounts accept the caption, but the frame doesn't show it.
 
 After an upload, `image.<frame>_latest_photo` refreshes within a few seconds instead of waiting for the next photo poll.
+
+**Delete an uploaded photo or video.** `skylight.get_photos` lists what is on the frame, newest first — the same order the latest-photo entity uses — with each item's `id` (plus caption, date and whether it is a photo or video); the newest is also the `id` attribute of `image.<frame>_latest_photo` (the two differ only if the feed ever leads with a non-media message, which `get_photos` skips). It returns `photos` (one row per item: `id`, `caption`, `created_at`, `asset_type`, `status`, `sender_id`), `count`, and `has_more`, which means more may exist beyond the `limit` (1–100, default 25). `skylight.delete_photo` removes one for good; like `upload_media`, a signed-in user needs to be an administrator. For a doorbell snapshot that should not stay on the frame all day:
+
+```yaml
+- action: skylight.get_photos
+  response_variable: photos
+- action: skylight.delete_photo
+  data:
+    message_id: "{{ photos.photos[0].id }}"
+```
 
 ---
 

@@ -28,6 +28,7 @@ EXPECTED_METHODS = {
     'add_recipe_to_grocery_list': 'add_recipe_to_grocery_list',
     'upload_media': 'upload_media', 'update_chore': 'update_chore',
     'complete_chore': 'complete_chore',
+    'delete_photo': 'delete_message',
 }
 
 def load_chore_ids():
@@ -52,7 +53,7 @@ class SkylightAuthError(Exception): pass
 def load_exact_nodes():
     target = SOURCE / 'custom_components/skylight/__init__.py'
     tree = ast.parse(target.read_text(encoding='utf-8'))
-    function_names = {'_resolve_entry', '_resolve_assignees', '_async_authorize_frame_write', '_make_write_handler', '_async_register_services', '_event_window', '_create_event', '_update_event', '_delete_event', '_get_events', '_event_category_ids', '_source_calendar_list', '_resolve_calendar', '_calendar_target', '_get_calendars', '_get_rewards', '_reward_category_id', '_create_chore', '_update_chore', '_complete_chore', '_create_task', '_create_list', '_delete_list', '_delete_chore', '_create_reward', '_redeem_reward', '_create_recipe', '_plan_meal', '_add_recipe_to_grocery'}
+    function_names = {'_resolve_entry', '_resolve_assignees', '_async_authorize_frame_write', '_make_write_handler', '_async_register_services', '_event_window', '_create_event', '_update_event', '_delete_event', '_get_events', '_event_category_ids', '_source_calendar_list', '_resolve_calendar', '_calendar_target', '_get_calendars', '_get_rewards', '_reward_category_id', '_create_chore', '_update_chore', '_complete_chore', '_create_task', '_create_list', '_delete_list', '_delete_chore', '_create_reward', '_redeem_reward', '_create_recipe', '_plan_meal', '_add_recipe_to_grocery', '_delete_photo', '_get_photos'}
     nodes = []
     for node in tree.body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in function_names:
@@ -132,7 +133,7 @@ class Rig:
         self.scope['_async_register_services'](self.hass)
 
     async def call(self, service, frame=None):
-        data = {'summary':'offline', 'routine':False, 'up_for_grabs':False, 'label':'offline', 'kind':'to_do', 'list_id':'list', 'chore_id':'12345', 'emoji':'🧹', 'reward_points':1, 'start':date(2025,1,1), 'event_id':'ev1', 'category_id':'fake-person', 'name':'reward', 'point_value':1, 'respawn_on_redemption':False, 'reward_id':'reward', 'date':date(2025,1,1), 'meal_category_id':'meal', 'recipe_id':'recipe', 'file_path':'/fake.jpg', 'assignees':['Alex']}
+        data = {'summary':'offline', 'routine':False, 'up_for_grabs':False, 'label':'offline', 'kind':'to_do', 'list_id':'list', 'chore_id':'12345', 'emoji':'🧹', 'reward_points':1, 'start':date(2025,1,1), 'event_id':'ev1', 'category_id':'fake-person', 'name':'reward', 'point_value':1, 'respawn_on_redemption':False, 'reward_id':'reward', 'date':date(2025,1,1), 'meal_category_id':'meal', 'recipe_id':'recipe', 'file_path':'/fake.jpg', 'assignees':['Alex'], 'message_id':'1234567', 'limit':25}
         if frame is not None: data['frame_id'] = frame
         # Nonempty assignees force the pre-write categories API path.
         await self.hass.services.handlers['skylight', service](NS(service=service, data=data, context=NS(user_id=self.uid)))
@@ -147,13 +148,13 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
 
     def test_registration_inventory_and_idempotence(self):
         rig = Rig(self.scope)
-        # get_events, get_rewards and get_calendars are read-only (response actions), so they aren't in the write inventory.
-        self.assertEqual(set(name for domain, name in rig.hass.services.handlers), set(EXPECTED_METHODS) | {'get_events', 'get_rewards', 'get_calendars'})
+        # get_events, get_rewards, get_calendars and get_photos are read-only (response actions), so they aren't in the write inventory.
+        self.assertEqual(set(name for domain, name in rig.hass.services.handlers), set(EXPECTED_METHODS) | {'get_events', 'get_rewards', 'get_calendars', 'get_photos'})
         self.assertEqual(len(self.scope['_WRITE_SERVICES']), len(EXPECTED_METHODS) - 1)
         before = dict(rig.hass.services.handlers)
         rig.scope['_async_register_services'](rig.hass)
         self.assertEqual(before, rig.hass.services.handlers)
-        self.assertEqual(len(rig.hass.services.schemas), len(EXPECTED_METHODS) + 3)
+        self.assertEqual(len(rig.hass.services.schemas), len(EXPECTED_METHODS) + 4)
 
     def test_registry_key_uses_actual_aggregate_calendar_constructor(self):
         tree = ast.parse((SOURCE / 'custom_components/skylight/calendar.py').read_text(encoding='utf-8'))
@@ -185,11 +186,14 @@ def add_case(service, scenario, kwargs, denied):
                 self.assertFalse(any(x[0] in {'user', 'permission'} for x in rig.log))
             else:
                 self.assertEqual(rig.log[0][0], 'user')
-                if service != 'upload_media':
+                if service not in ('upload_media', 'delete_photo'):
                     self.assertEqual(rig.log[1], ('permission','calendar.a','control'))
                     self.assertEqual(rig.registry_queries, [('calendar','skylight','skylight_frame_a_calendar')])
                 else:
-                    self.assertIn(('file','read'), rig.log)
+                    # Admin-only surfaces: no calendar-entity check is made.
+                    self.assertFalse(any(x[0] == 'permission' for x in rig.log))
+                    if service == 'upload_media':
+                        self.assertIn(('file','read'), rig.log)
         if scenario == 'missing_registry':
             self.assertEqual(rig.registry_queries, [('calendar','skylight','skylight_frame_a_calendar')])
     test.__name__ = f'test_{service}_{scenario}'
@@ -202,7 +206,8 @@ for service in EXPECTED_METHODS:
         ('readonly_user', {}, Unauthorized),
         ('trusted_automation', {'uid':None}, None),
     ]: add_case(service, scenario, kwargs, denied)
-    if service == 'upload_media':
+    if service in ('upload_media', 'delete_photo'):
+        # Admin-only, like media upload: calendar control is not enough.
         add_case(service, 'control_without_admin', {'allowed':['calendar.a']}, Unauthorized)
         add_case(service, 'owner_admin', {'uid':'owner', 'admin':True}, None)
     else:
