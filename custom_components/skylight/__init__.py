@@ -7,6 +7,7 @@ import math
 import mimetypes
 import os
 import re
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -1086,6 +1087,11 @@ async def _get_rewards(api: SkylightAPI, frame_id: str, data: Mapping[str, Any])
     return {"rewards": rewards}
 
 
+# Total time _get_photos may spend reading photo details, so a stalling
+# server cannot hold one service call for limit × the request timeout.
+_PHOTOS_DETAIL_BUDGET_SECONDS = 30.0
+
+
 async def _get_photos(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> dict:
     """List the frame's uploaded photos and videos with their IDs (read-only).
 
@@ -1150,19 +1156,26 @@ async def _get_photos(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) 
         has_more = True  # hit the page cap: more may exist
     # The feed never carries a caption (wire 2026-12-15: the message row has
     # no such field); the web app reads each photo's details for it. One
-    # request per listed photo, bounded by ``limit``. A failed read leaves
-    # that row without a caption rather than failing the listing.
-    for row in photos:
+    # request per listed photo, bounded by ``limit`` and by an overall budget.
+    # A failed read leaves that row without a caption rather than failing the
+    # listing; an auth failure ends the reads (every further one would only
+    # re-trigger a token refresh), as does a spent budget.
+    deadline = time.monotonic() + _PHOTOS_DETAIL_BUDGET_SECONDS
+    for idx, row in enumerate(photos):
+        if time.monotonic() > deadline:
+            _LOGGER.debug("Photo details: budget spent; %d rows left without one", len(photos) - idx)
+            break
         try:
             detail = await api.get_message(frame_id, row["id"])
-        except (SkylightAPIError, SkylightAuthError) as err:
-            _LOGGER.debug(
-                "Photo %s: details unavailable (%s)", row["id"], type(err).__name__
-            )
+        except SkylightAuthError as err:
+            _LOGGER.debug("Photo %s: details unavailable (%s); stopping", row["id"], type(err).__name__)
+            break
+        except SkylightAPIError as err:
+            _LOGGER.debug("Photo %s: details unavailable (%s)", row["id"], type(err).__name__)
             continue
-        if row.get("caption") is None:
+        if not row.get("caption"):
             row["caption"] = detail.get("caption")
-        if row.get("sender_name") is None:
+        if not row.get("sender_name"):
             row["sender_name"] = detail.get("sender_name")
     return {"photos": photos, "count": len(photos), "has_more": has_more}
 

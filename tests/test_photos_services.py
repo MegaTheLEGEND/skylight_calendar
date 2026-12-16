@@ -256,8 +256,6 @@ class DeletePhotoTests(unittest.TestCase):
         self.assertEqual(self.scope["SERVICE_DELETE_PHOTO"], "delete_photo")
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 
@@ -310,7 +308,51 @@ class GetPhotosCaptionTests(unittest.TestCase):
         self.assertEqual(result["count"], 1)
         self.assertEqual(api.detail_calls, [("f1", "1111111")])
 
+    def test_an_auth_failure_stops_the_detail_reads_for_the_remaining_rows(self):
+        # review of #71: a dead token must not trigger a refresh attempt per photo
+        import test_service_authorization as auth
+        api = FeedAPI(
+            {"__START__": page([photo("1111111", caption=None), photo("2222222", caption=None), photo("3333333", caption=None)])},
+            details={"1111111": {"caption": "ok"}, "2222222": {"caption": "x"}, "3333333": {"caption": "y"}},
+            fail=["2222222"], error=auth.SkylightAuthError("expired"),
+        )
+        result = self.get(api, {"limit": 25})
+        self.assertEqual(api.detail_calls, [("f1", "1111111"), ("f1", "2222222")])
+        self.assertEqual(result["photos"][0]["caption"], "ok")
+        self.assertIsNone(result["photos"][1]["caption"])
+        self.assertIsNone(result["photos"][2]["caption"])
+        self.assertEqual(result["count"], 3)
+
+    def test_the_detail_reads_stop_once_their_budget_is_spent(self):
+        api = FeedAPI({"__START__": page([photo("1111111", caption=None), photo("2222222", caption=None)])},
+                      details={"1111111": {"caption": "a"}, "2222222": {"caption": "b"}})
+        self.scope["_PHOTOS_DETAIL_BUDGET_SECONDS"] = 0.0
+        try:
+            result = self.get(api, {"limit": 25})
+        finally:
+            self.scope["_PHOTOS_DETAIL_BUDGET_SECONDS"] = 30.0
+        # a zero budget is spent before the first read: nothing is read, the listing still answers
+        self.assertEqual(api.detail_calls, [])
+        self.assertEqual(result["count"], 2)
+        self.assertIsNone(result["photos"][0]["caption"])
+        self.assertIsNone(result["photos"][1]["caption"])
+
+    def test_the_debug_line_names_the_error_class_not_its_text(self):
+        import test_service_authorization as auth
+        api = FeedAPI({"__START__": page([photo("1111111", caption=None)])}, fail=["1111111"], error=auth.SkylightAPIError("caption text must not leak"))
+        with self.assertLogs("offline", level="DEBUG") as logs:
+            result = self.get(api, {"limit": 25})
+        self.assertEqual(result["count"], 1)
+        joined = "\n".join(logs.output)
+        self.assertIn("SkylightAPIError", joined)
+        self.assertNotIn("must not leak", joined)
+        self.assertNotIn("caption text", joined)
+
     def test_details_are_not_read_at_all_when_nothing_is_listed(self):
         api = FeedAPI({"__START__": page([])})
         self.assertEqual(self.get(api, {"limit": 25})["photos"], [])
         self.assertEqual(api.detail_calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

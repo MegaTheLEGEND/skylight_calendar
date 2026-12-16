@@ -638,8 +638,6 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("malformed", str(ctx.exception))
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class GetMessageHttpTests(unittest.IsolatedAsyncioTestCase):
@@ -687,3 +685,7 @@ class GetMessageHttpTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(self.mod.SkylightAPIError) as ctx:
             await self.api.get_message("f1", "9999999")
         self.assertIn("404", str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

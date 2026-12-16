@@ -1371,7 +1371,9 @@ class SkylightAPI:
         data = resp.get("data") if isinstance(resp, dict) else None
         attrs = data.get("attributes") if isinstance(data, dict) else None
         if not isinstance(attrs, dict):
-            shape = type(data).__name__ if not isinstance(data, dict) else f"data is {type(data).__name__}"
+            shape = f"data is {type(data).__name__}" if isinstance(data, dict) else f"document is {type(data).__name__}"
+            if isinstance(data, dict):
+                shape = f"attributes is {type(attrs).__name__}"
             raise SkylightAPIError(f"message → 200 with an unexpected shape ({shape})")
         return attrs
 
