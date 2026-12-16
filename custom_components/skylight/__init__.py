@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import mimetypes
 import os
 import re
-import time
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -1160,9 +1160,13 @@ async def _get_photos(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) 
     # A failed read leaves that row without a caption rather than failing the
     # listing; an auth failure ends the reads (every further one would only
     # re-trigger a token refresh), as does a spent budget.
-    deadline = time.monotonic() + _PHOTOS_DETAIL_BUDGET_SECONDS
+    # The loop's clock, not ``import time``: under HA's loader a stdlib import
+    # inside this package resolves to a sibling module of the same name (the
+    # time.py platform), which has no monotonic (live 2026-12-15).
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _PHOTOS_DETAIL_BUDGET_SECONDS
     for idx, row in enumerate(photos):
-        if time.monotonic() > deadline:
+        if loop.time() > deadline:
             _LOGGER.debug("Photo details: budget spent; %d rows left without one", len(photos) - idx)
             break
         try:
