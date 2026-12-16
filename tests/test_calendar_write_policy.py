@@ -91,9 +91,11 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class RecurrenceRangeRefusalTests(unittest.TestCase):
-    """A series-wide range is refused on BOTH entity write paths before anything reaches the wire
-    (review round 5: removing either call, or emptying the body, left the suite green)."""
+class RecurringWritePolicyTests(unittest.TestCase):
+    """L9 (Devin, 2026-12-15): rows of a repeating event carry a recurrence_id, so HA's calendar asks
+    "this event / this and following / all events". Skylight applies any write to the WHOLE series
+    (wire-proven), so "All events" is the one choice honoured; the others are refused with the reason,
+    before anything reaches the wire."""
 
     def setUp(self):
         import ast
@@ -106,7 +108,7 @@ class RecurrenceRangeRefusalTests(unittest.TestCase):
         )
 
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in {"_reject_recurrence_range", "_to_skylight_fields", "_wire_datetime", "_localize"}]
+        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in {"_recurring_write_policy", "_to_skylight_fields", "_wire_datetime", "_localize"}]
         for cls in tree.body:
             if isinstance(cls, ast.ClassDef) and cls.name == "_SkylightCalendarBase":
                 nodes += [m for m in cls.body if isinstance(m, ast.AsyncFunctionDef) and m.name in {"async_update_event", "async_delete_event"}]
@@ -131,28 +133,48 @@ class RecurrenceRangeRefusalTests(unittest.TestCase):
         self.entity = NS(_frame_id="111", _timezone=lambda: "America/Chicago",
                          coordinator=NS(api=NS(update_calendar_event=update, delete_calendar_event=delete), async_request_refresh=refresh))
 
-    def test_update_refuses_a_series_wide_range_before_the_wire(self):
+    def test_all_events_is_honoured_on_both_paths(self):
+        # the only choice the API can keep: the write lands on the series (any occurrence id works)
         import asyncio
 
-        for rng in ("ALL", "THISANDFUTURE"):
-            with self.assertRaises(HomeAssistantError):
-                asyncio.run(self.scope["async_update_event"](self.entity, "12345", {"summary": "x"}, recurrence_range=rng))
-        self.assertEqual(self.calls, [])
+        asyncio.run(self.scope["async_update_event"](self.entity, "12345-1797951600", {"summary": "x"}, recurrence_id="12345-1797951600", recurrence_range="ALL"))
+        asyncio.run(self.scope["async_delete_event"](self.entity, "12345-1797951600", recurrence_range="ALL"))
+        self.assertEqual([c[0] for c in self.calls], ["update", "refresh", "delete", "refresh"])
 
-    def test_delete_refuses_a_series_wide_range_before_the_wire(self):
+    def test_this_and_following_is_refused_with_the_reason_before_the_wire(self):
         import asyncio
 
-        for rng in ("ALL", "THISANDFUTURE"):
-            with self.assertRaises(HomeAssistantError):
-                asyncio.run(self.scope["async_delete_event"](self.entity, "12345", recurrence_range=rng))
+        for call in (lambda: self.scope["async_update_event"](self.entity, "12345-1797951600", {"summary": "x"}, recurrence_id="12345-1797951600", recurrence_range="THISANDFUTURE"),
+                     lambda: self.scope["async_delete_event"](self.entity, "12345-1797951600", recurrence_id="12345-1797951600", recurrence_range="THISANDFUTURE")):
+            with self.assertRaises(HomeAssistantError) as ctx:
+                asyncio.run(call())
+            self.assertIn("whole", str(ctx.exception))
+            self.assertIn("All events", str(ctx.exception))
         self.assertEqual(self.calls, [])
 
-    def test_no_range_goes_through_on_both_paths(self):
+    def test_this_event_only_is_refused_on_both_paths(self):
+        # HA sends the occurrence's recurrence_id with no range for "this event only"
+        import asyncio
+
+        with self.assertRaises(HomeAssistantError):
+            asyncio.run(self.scope["async_update_event"](self.entity, "12345-1797951600", {"summary": "x"}, recurrence_id="12345-1797951600"))
+        with self.assertRaises(HomeAssistantError):
+            asyncio.run(self.scope["async_delete_event"](self.entity, "12345-1797951600", recurrence_id="12345-1797951600"))
+        self.assertEqual(self.calls, [])
+
+    def test_a_plain_event_writes_unchanged(self):
         import asyncio
 
         asyncio.run(self.scope["async_update_event"](self.entity, "12345", {"summary": "x"}))
         asyncio.run(self.scope["async_delete_event"](self.entity, "12345"))
         self.assertEqual([c[0] for c in self.calls], ["update", "refresh", "delete", "refresh"])
+
+    def test_the_refusal_names_no_body_or_id(self):
+        import asyncio
+
+        with self.assertRaises(HomeAssistantError) as ctx:
+            asyncio.run(self.scope["async_delete_event"](self.entity, "12345-1797951600", recurrence_id="12345-1797951600"))
+        self.assertNotIn("1797951600", str(ctx.exception))
 
 
 class UnkeyedTextTests(unittest.TestCase):

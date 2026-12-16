@@ -186,6 +186,12 @@ def _parse_events(
             continue
         if attrs.get("all_day") or not isinstance(start, datetime):
             start, end = _to_all_day(start, end)
+        uid = str(ev.get("id")) if ev.get("id") is not None else None
+        # A row of a repeating event is marked with a recurrence_id, which makes
+        # HA's calendar ask "this event / this and following / all events" before
+        # an edit or delete; the write policy below then keeps the one choice
+        # Skylight can honour. uid stays the occurrence id Skylight addresses.
+        recurring = attrs.get("recurring") is True or bool(attrs.get("rrule"))
         events.append(
             CalendarEvent(
                 start=start,
@@ -193,9 +199,8 @@ def _parse_events(
                 summary=attrs.get("summary") or "Skylight Event",
                 description=attrs.get("description") or "",
                 location=attrs.get("location") or "",
-                # uid is what HA hands back on update/delete, so it has to be the
-                # id Skylight addresses the event by.
-                uid=str(ev.get("id")) if ev.get("id") is not None else None,
+                uid=uid,
+                recurrence_id=uid if recurring and uid else None,
             )
         )
     return events
@@ -408,7 +413,7 @@ class _SkylightCalendarBase(
         recurrence_id: str | None = None,
         recurrence_range: str | None = None,
     ) -> None:
-        _reject_recurrence_range(recurrence_range)
+        _recurring_write_policy(recurrence_id, recurrence_range)
         attributes = _to_skylight_fields(event)
         if not attributes:
             return
@@ -431,7 +436,7 @@ class _SkylightCalendarBase(
         recurrence_id: str | None = None,
         recurrence_range: str | None = None,
     ) -> None:
-        _reject_recurrence_range(recurrence_range)
+        _recurring_write_policy(recurrence_id, recurrence_range)
         try:
             await self.coordinator.api.delete_calendar_event(self._frame_id, uid)
         except (SkylightAPIError, SkylightAuthError) as err:
@@ -454,21 +459,25 @@ def _unkeyed(ev: CalendarEvent) -> tuple:
     )
 
 
-def _reject_recurrence_range(recurrence_range: str | None) -> None:
-    """Refuse the series-wide range HA's calendar UI can ask for.
+def _recurring_write_policy(recurrence_id: str | None, recurrence_range: str | None) -> None:
+    """A repeating event can only be written as a whole.
 
     Wire-proven 2026-12-15: Skylight returns every occurrence of a repeating
     event as its own row with a composite id (``<master>-<epoch>``), and an
     edit or delete addressed at ONE of those ids changes or removes the
-    WHOLE series. Rows carry no rule, so HA shows a plain single-event
-    dialog and never asks for a range here; if a range is ever sent ("this
-    and following", "all"), there is no truthful counterpart for it on the
-    wire, so it is refused rather than guessed at.
+    WHOLE series. Rows of a repeating event carry a recurrence_id, so HA's
+    calendar asks which events to change; "All events" is the one answer the
+    API can keep, and the others are refused with the reason rather than
+    silently changing every occurrence. A plain event has no recurrence_id;
+    a range for one is refused the same way.
     """
-    if recurrence_range:
+    if recurrence_range == "ALL":
+        return
+    if recurrence_range or recurrence_id:
         raise HomeAssistantError(
-            "Skylight can only edit or delete a single event occurrence, not a "
-            "whole recurrence range."
+            "Skylight changes a repeating event as a whole: choose 'All events' "
+            "to change every occurrence. A single occurrence can only be "
+            "changed in the Skylight app."
         )
 
 
