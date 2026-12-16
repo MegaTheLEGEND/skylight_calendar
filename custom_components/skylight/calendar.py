@@ -466,18 +466,23 @@ def _recurring_write_policy(recurrence_id: str | None, recurrence_range: str | N
     event as its own row with a composite id (``<master>-<epoch>``), and an
     edit or delete addressed at ONE of those ids changes or removes the
     WHOLE series. Rows of a repeating event carry a recurrence_id, so HA's
-    calendar asks which events to change; "All events" is the one answer the
-    API can keep, and the others are refused with the reason rather than
-    silently changing every occurrence. A plain event has no recurrence_id;
-    a range for one is refused the same way.
+    calendar marks them as repeating and asks before an edit or delete — but
+    its stock dialog offers only "Only this event" and "This and all future
+    events" (frontend RecurrenceRange: "" and THISANDFUTURE; there is no
+    "All events"), and neither can be kept honestly, so both are refused with
+    the reason rather than silently changing every occurrence. A plain event
+    has no recurrence_id and writes unchanged. ``ALL`` is honoured for
+    websocket clients that send it explicitly (it is what the API does); HA's
+    own dialog never does.
     """
     if recurrence_range == "ALL":
         return
     if recurrence_range or recurrence_id:
         raise HomeAssistantError(
-            "Skylight changes a repeating event as a whole: choose 'All events' "
-            "to change every occurrence. A single occurrence can only be "
-            "changed in the Skylight app."
+            "Skylight changes a repeating event as a whole, so Home Assistant can't "
+            "change just this occurrence or just the future ones. To change the "
+            "whole repeating event, use the skylight.update_event or "
+            "skylight.delete_event action with its event id, or the Skylight app."
         )
 
 

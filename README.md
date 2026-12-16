@@ -604,7 +604,7 @@ response_variable: found
 
 ### Repeating events
 
-Skylight returns every occurrence of a repeating event as its own event, so each occurrence shows in the calendar in Home Assistant on its own day. Skylight applies an edit or deletion addressed at **any one occurrence of a repeating event** to the whole event, so when you edit or delete one day's row, Home Assistant asks which events to change. Choose **All events**: that is the one answer the integration can keep. "This event" and "This and following" are refused with an explanation rather than silently changing every day. To change a whole repeating event from an automation, use `skylight.update_event` or `skylight.delete_event` with the `event_id` of any of its occurrences. Single-occurrence exceptions can only be made in the Skylight app.
+Skylight returns every occurrence of a repeating event as its own event, so each occurrence shows in the calendar in Home Assistant on its own day. Skylight applies an edit or deletion addressed at **any one occurrence of a repeating event** to the whole event — there is no way to change one day on its own. So repeating events can't be edited or deleted from Home Assistant's calendar: when you try, Home Assistant marks the event as repeating and asks whether you mean only this event or this and future events, and either answer is refused with an explanation rather than silently changing every day. To change a whole repeating event on purpose, use `skylight.update_event` or `skylight.delete_event` with the `event_id` of any of its occurrences, or use the Skylight app. Single-occurrence exceptions can only be made in the Skylight app.
 
 ### Reading the meal plan for a date range
 
@@ -642,7 +642,7 @@ data:
 | Browser sign-in keeps returning to the sign-in page | Try another browser or a private window, or clear cookies for `ourskylight.com`. |
 | Calendar shows no events | Events are polled 14 days back to 60 days ahead; other dates are fetched when you view them. If that fetch fails (Skylight unreachable), only the polled range is shown and the log says `showing the polled window only`. |
 | A new list doesn't appear | Wait for the next lists poll (2 minutes by default) or reload the integration. |
-| Editing or deleting one day of a repeating event asks which events to change | That is on purpose: Skylight applies the change to the whole event, so only **All events** is accepted; the other choices are refused with an explanation. Single-occurrence exceptions can only be made in the Skylight app; see [Repeating events](#repeating-events). |
+| Editing or deleting a repeating event is refused | On purpose: Skylight applies any change to the whole event, so Home Assistant can't change one day or only the future days. Change the whole repeating event with `skylight.update_event` / `skylight.delete_event`, or single days in the Skylight app; see [Repeating events](#repeating-events). |
 | No star sensor or to-do list for someone | They need a full family member profile on the frame, not only a calendar. |
 | Task Box sensor shows 0 | It only counts reusable chore templates. If you don't use the Task Box, that's expected. |
 | The Breakfast/Lunch/Dinner/Snack sensors are missing | The frame's meal categories couldn't be read before the integration set up. Reload the integration once Skylight answers; the sensors are created then. |

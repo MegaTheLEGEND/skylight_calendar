@@ -208,11 +208,6 @@ def asyncio_run(coro):
     return asyncio.run(coro)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
-
 class RecurringRowTests(unittest.TestCase):
     """A row of a repeating event is marked with a recurrence_id so HA's calendar asks which
     events to change (L9). The wire marks such rows with recurring/rrule; the uid stays the
@@ -237,3 +232,7 @@ class RecurringRowTests(unittest.TestCase):
         # defensive: the rule is the stronger signal
         ev = self.parse({"recurring": False, "rrule": ["RRULE:FREQ=DAILY"]})
         self.assertEqual(ev.recurrence_id, "12345-1797951600")
+
+
+if __name__ == "__main__":
+    unittest.main()

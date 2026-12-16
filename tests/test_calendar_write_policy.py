@@ -92,10 +92,11 @@ if __name__ == "__main__":
 
 
 class RecurringWritePolicyTests(unittest.TestCase):
-    """L9 (Devin, 2026-12-15): rows of a repeating event carry a recurrence_id, so HA's calendar asks
-    "this event / this and following / all events". Skylight applies any write to the WHOLE series
-    (wire-proven), so "All events" is the one choice honoured; the others are refused with the reason,
-    before anything reaches the wire."""
+    """L9 (Devin, 2026-12-15): rows of a repeating event carry a recurrence_id, so HA's calendar marks them
+    as repeating and asks before an edit or delete. The stock dialog offers only "Only this event"
+    (recurrence_range "") and "This and all future events" ("THISANDFUTURE") — there is NO "All events" — and
+    Skylight applies any write to the WHOLE series, so both are refused with the reason before anything
+    reaches the wire. "ALL" is honoured only for websocket clients that send it explicitly."""
 
     def setUp(self):
         import ast
@@ -134,7 +135,8 @@ class RecurringWritePolicyTests(unittest.TestCase):
                          coordinator=NS(api=NS(update_calendar_event=update, delete_calendar_event=delete), async_request_refresh=refresh))
 
     def test_all_events_is_honoured_on_both_paths(self):
-        # the only choice the API can keep: the write lands on the series (any occurrence id works)
+        # not reachable from HA's stock dialog; kept for websocket clients that send it:
+        # the write lands on the series (any occurrence id works)
         import asyncio
 
         asyncio.run(self.scope["async_update_event"](self.entity, "12345-1797951600", {"summary": "x"}, recurrence_id="12345-1797951600", recurrence_range="ALL"))
@@ -149,8 +151,28 @@ class RecurringWritePolicyTests(unittest.TestCase):
             with self.assertRaises(HomeAssistantError) as ctx:
                 asyncio.run(call())
             self.assertIn("whole", str(ctx.exception))
-            self.assertIn("All events", str(ctx.exception))
+            self.assertIn("skylight.update_event", str(ctx.exception))
         self.assertEqual(self.calls, [])
+
+    def test_the_stock_dialog_payloads_are_refused_on_both_paths(self):
+        # what HA's stock dialog really sends (frontend RecurrenceRange "" / THISANDFUTURE;
+        # core keeps the empty range string and passes recurrence_id through empty_as_none)
+        import asyncio
+
+        for rng in ("", "THISANDFUTURE"):
+            with self.subTest(range=rng), self.assertRaises(HomeAssistantError):
+                asyncio.run(self.scope["async_update_event"](self.entity, "12345-1797951600", {"summary": "x"}, recurrence_id="12345-1797951600", recurrence_range=rng))
+            with self.subTest(range=rng), self.assertRaises(HomeAssistantError):
+                asyncio.run(self.scope["async_delete_event"](self.entity, "12345-1797951600", recurrence_id="12345-1797951600", recurrence_range=rng))
+        self.assertEqual(self.calls, [])
+
+    def test_the_stock_dialog_payload_for_a_plain_event_writes(self):
+        # a plain row: recurrence_id None, range "" — must write unchanged
+        import asyncio
+
+        asyncio.run(self.scope["async_update_event"](self.entity, "12345", {"summary": "x"}, recurrence_id=None, recurrence_range=""))
+        asyncio.run(self.scope["async_delete_event"](self.entity, "12345", recurrence_id=None, recurrence_range=""))
+        self.assertEqual([c[0] for c in self.calls], ["update", "refresh", "delete", "refresh"])
 
     def test_this_event_only_is_refused_on_both_paths(self):
         # HA sends the occurrence's recurrence_id with no range for "this event only"
