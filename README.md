@@ -673,7 +673,7 @@ When you [open an issue](https://github.com/MegaTheLEGEND/skylight_calendar/issu
 The integration's domain changed from `skylight_calendar` to `skylight`. Every entity ID, action name and config entry has to be set up again:
 
 1. **Settings → Devices & Services → Skylight → ⋮ → Delete**.
-2. In the Marketplace, open **Skylight** and select **Reinstall** — or **Install another version** under its **⋮** menu to pick one. For a manual install, copy in the new `skylight` folder and delete the old `custom_components/skylight_calendar` folder.
+2. In the Marketplace, open **Skylight**, open its **⋮** menu and select **Reinstall** — or **Install another version** to pick one. For a manual install, copy in the new `skylight` folder and delete the old `custom_components/skylight_calendar` folder.
 3. Restart Home Assistant.
 4. **Add Integration → Skylight** and sign in again.
 5. Update automations and dashboards that use `skylight_calendar.*` entity IDs or the `skylight_calendar.upload_media` action. The action is now `skylight.upload_media`; check **Developer Tools → States** for the new entity IDs.
