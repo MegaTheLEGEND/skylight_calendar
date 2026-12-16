@@ -252,6 +252,12 @@ class SkylightConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         session = self._mfa_session
         held = self._mfa_challenge
         if session is None or held is None:
+            # Both are set together and cleared together; if the invariant is
+            # ever broken, drop the session rather than leave it held.
+            if session is not None:
+                session.detach()
+                self._mfa_session = None
+            self._mfa_challenge = None
             return await self.async_step_user()
         if user_input is not None:
             try:

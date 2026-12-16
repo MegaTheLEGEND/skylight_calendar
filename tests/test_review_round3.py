@@ -127,7 +127,9 @@ class MfaConfigFlowBehaviourTests(unittest.IsolatedAsyncioTestCase):
         flow, detached = self.load_flow(None, answer)
         flow._mfa_challenge = None
         self.assertEqual(await flow.async_step_mfa({"mfa_code": "123456"}), "USER")
-        self.assertEqual(detached, [])
+        # a half-set invariant must not leave a session held
+        self.assertEqual(detached, [True])
+        self.assertIsNone(flow._mfa_session)
 
     async def test_success_finishes_with_the_code_and_detaches(self):
         seen = {}

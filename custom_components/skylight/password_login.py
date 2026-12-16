@@ -14,11 +14,14 @@ with plain HTTP requests (over HTTPS, to Skylight's own host only):
 An account with email verification on gets a step between 2 and 3: Skylight
 redirects to a challenge page (``/auth/mfa_challenge/new``) that asks for the
 code it just emailed. ``async_fetch_authorization_code`` raises
-``SkylightMfaRequired`` there; the caller asks the user for the code and calls
-it again on the same session with ``mfa_code``. The challenge form is found
-by its shape — a POST form with no password field on an mfa page — so the
-exact field names don't have to be known, and it is pinned to Skylight's own
-host exactly like the sign-in form.
+``SkylightMfaRequired`` there, carrying the challenge form as it was shown;
+the caller asks the user for the code and answers THAT form with
+``async_answer_mfa_challenge`` on the same session. It must not call the
+authorize URL again for the code: a new authorize request restarts the
+sign-in and the pending challenge is gone (wire-proven 2026-12-15). The
+challenge form is found by its shape — a POST form with no password field
+on an mfa page — so the exact field names don't have to be known, and it is
+pinned to Skylight's own host exactly like the sign-in form.
 
 The caller exchanges the code exactly as for a code the user pasted, so PKCE,
 token storage and refresh are unchanged.
@@ -375,11 +378,13 @@ async def async_fetch_authorization_code(
     sign-in to the pending authorization through its session cookie, and an
     email-verification challenge to the same session.
 
-    Raises SkylightMfaRequired when Skylight asks for the emailed code (call
-    again with ``mfa_code`` on the same session, whose cookie carries the
-    pending challenge), SkylightInvalidMfaCode when that code was not
-    accepted, SkylightInvalidCredentials when Skylight shows the sign-in form
-    again, SkylightLoginError for anything unexpected, and lets aiohttp's
+    Raises SkylightMfaRequired when Skylight asks for the emailed code — the
+    exception carries the challenge form and its page; answer it with
+    ``async_answer_mfa_challenge`` on this session (a code-only call here
+    ends in a login error: Skylight restarts the sign-in on a new authorize
+    request). SkylightInvalidMfaCode when a code passed in the same call was
+    not accepted, SkylightInvalidCredentials when Skylight shows the sign-in
+    form again, SkylightLoginError for anything unexpected, and aiohttp's
     connection errors through. A caller holding both the password and the
     code may pass both and sign in in one call. The password is only ever
     sent to the sign-in form; a code-only call never posts credentials.

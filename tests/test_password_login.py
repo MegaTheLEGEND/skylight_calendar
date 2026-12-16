@@ -412,8 +412,10 @@ class MfaFlowTests(unittest.IsolatedAsyncioTestCase):
             )
 
     async def test_a_vanished_challenge_on_the_wire_is_a_login_error(self):
-        # the session that held the challenge is gone: Skylight answers the
-        # POST with a 404, which must surface as a login error (browser route)
+        # The session that held the challenge is gone: the fake answers 422
+        # (its CSRF check runs before it looks for the challenge); the real
+        # server's 404 takes the same path. Either way: a login error, which
+        # the config flow routes to the browser — never a traceback.
         with self.assertRaises(self.mod.SkylightMfaRequired) as ctx:
             await self.sign_in()
         fresh = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True))
@@ -425,6 +427,22 @@ class MfaFlowTests(unittest.IsolatedAsyncioTestCase):
                 )
         finally:
             await fresh.close()
+
+    async def test_a_raising_session_is_wrapped_into_a_login_error(self):
+        # HA's session does not raise on non-2xx, but a caller's might: the
+        # aiohttp error must still become a login error (review of #70)
+        with self.assertRaises(self.mod.SkylightMfaRequired) as ctx:
+            await self.sign_in()
+        raising = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True), raise_for_status=True)
+        try:
+            with self.assertRaises(self.mod.SkylightLoginError) as out:
+                await self.mod.async_answer_mfa_challenge(
+                    raising, ctx.exception.challenge, fake_mod.MFA_CODE,
+                    redirect_uri=fake_mod.REDIRECT_URI, page_url=ctx.exception.page_url,
+                )
+            self.assertIn("during the verification step", str(out.exception))
+        finally:
+            await raising.close()
 
     async def test_a_wrong_code_is_reported_as_such(self):
         with self.assertRaises(self.mod.SkylightInvalidMfaCode):
