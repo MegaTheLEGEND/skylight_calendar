@@ -43,18 +43,17 @@ Click this button to open Skylight in your Home Assistant's Marketplace:
 
 [![Open your Home Assistant instance and open a repository inside the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=megathelegend&repository=skylight_calendar&category=integration)
 
-Then select **Download**, restart Home Assistant if asked, and continue with [Setup](#setup). Or step by step:
+Then select **Install**, check the version, select **Install** again, restart Home Assistant if asked, and continue with [Setup](#setup). Or step by step:
 
 **Through the Marketplace.** HACS is built in as the Marketplace, so there's nothing extra to install, and Skylight is in its default catalog — no link to paste and no GitHub account needed.
 
 1. Go to **Settings → Marketplace**. If this is your first visit, accept the first-run notice.
 2. Search for **Skylight** and open it.
-3. Select **Download**.
+3. Select **Install**, check the version in the dialog, then select **Install** again.
 4. If asked to restart, use the restart repair under **Settings → System → Repairs**.
 5. Continue with [Setup](#setup).
 
-If the search doesn't find it — a Marketplace that hasn't refreshed its catalog yet — open the **⋮** menu and refresh, or fall back to **Add from link** with `https://github.com/MegaTheLEGEND/skylight_calendar` (choose **Integration** if asked; adding a link needs the Marketplace connected to a GitHub account).
-
+If the search doesn't find it, your instance's catalog predates Skylight's listing (2026-12-14). The Marketplace refreshes its catalog every six hours, or restart Home Assistant to refresh it now. **Add from link** with `https://github.com/MegaTheLEGEND/skylight_calendar` works as a fallback (choose **Integration** if asked; adding a link needs the Marketplace connected to a GitHub account).
 
 You're told when updates are available. Installs made through HACS on an older release were moved to the Marketplace automatically by Home Assistant 2026.11.
 
@@ -674,7 +673,7 @@ When you [open an issue](https://github.com/MegaTheLEGEND/skylight_calendar/issu
 The integration's domain changed from `skylight_calendar` to `skylight`. Every entity ID, action name and config entry has to be set up again:
 
 1. **Settings → Devices & Services → Skylight → ⋮ → Delete**.
-2. In the Marketplace, open **Skylight**, redownload it and choose the newest version. For a manual install, copy in the new `skylight` folder and delete the old `custom_components/skylight_calendar` folder.
+2. In the Marketplace, open **Skylight**, open its **⋮** menu and select **Reinstall** — or **Install another version** to pick one. For a manual install, copy in the new `skylight` folder and delete the old `custom_components/skylight_calendar` folder.
 3. Restart Home Assistant.
 4. **Add Integration → Skylight** and sign in again.
 5. Update automations and dashboards that use `skylight_calendar.*` entity IDs or the `skylight_calendar.upload_media` action. The action is now `skylight.upload_media`; check **Developer Tools → States** for the new entity IDs.
