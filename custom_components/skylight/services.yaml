@@ -772,9 +772,11 @@ get_photos:
   name: Get photos
   description: >-
     List the photos and videos on the frame with their IDs, newest first, to
-    find the message ID for the Delete photo action. Returns data: photos
-    (id, caption, created_at, asset_type, status, sender_id), count, and
-    has_more, which means more may exist beyond the limit.
+    find the message ID for the Delete photo action. Each item's caption and
+    sender name are read from its details, one request per item. Returns
+    data: photos (id, caption, sender_name, created_at, asset_type, status,
+    sender_id), count, and has_more, which means more may exist beyond the
+    limit.
   fields:
     limit:
       name: Limit

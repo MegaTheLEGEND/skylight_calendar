@@ -39,16 +39,32 @@ def page(items, has_next=False, next_token=None):
 
 
 class FeedAPI:
-    """Serves feed pages by token and records deletes, like the client would."""
+    """Serves feed pages by token and records deletes, like the client would.
 
-    def __init__(self, pages):
+    ``details`` maps a message id to the attributes its details call returns
+    (the real feed rows carry no caption — live 2026-12-15 — the details do);
+    ``fail`` lists ids whose details call raises.
+    """
+
+    def __init__(self, pages, details=None, fail=(), error=None):
         self.pages = pages
         self.tokens = []
         self.deletes = []
+        self.details = details or {}
+        self.fail = set(fail)
+        self.error = error or __import__("test_service_authorization").SkylightAPIError("details down")
+        self.detail_calls = []
 
     async def get_messages(self, frame_id, page_token="__START__"):
         self.tokens.append(page_token)
         return self.pages.get(page_token, page([]))
+
+    async def get_message(self, frame_id, message_id):
+        self.detail_calls.append((frame_id, message_id))
+        if message_id in self.fail:
+            raise self.error
+        attrs = self.details.get(message_id)
+        return dict(attrs) if isinstance(attrs, dict) else {}
 
     async def delete_message(self, frame_id, message_id):
         self.deletes.append((frame_id, message_id))
@@ -82,8 +98,11 @@ class GetPhotosTests(unittest.TestCase):
         self.assertEqual(result["photos"][0], {
             "id": "1111111", "caption": "REPRO cache test", "asset_type": "photo",
             "status": "downloaded", "sender_id": "1234567", "created_at": "2026-12-14T16:08:56.283Z",
+            "sender_name": None,
         })
         self.assertFalse(result["has_more"])
+        # every listed photo's details were read (the caption's only home on the wire)
+        self.assertEqual(api.detail_calls, [("f1", "1111111"), ("f1", "2222222")])
 
     def test_limit_truncates_and_reports_more(self):
         api = FeedAPI({"__START__": page([photo("1"), photo("2"), photo("3")])})
@@ -239,3 +258,59 @@ class DeletePhotoTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class GetPhotosCaptionTests(unittest.TestCase):
+    """Live 2026-12-15: the feed's message rows have NO caption field; the web app reads each
+    photo's details (GET /api/frames/{fid}/messages/{id}) for it. Devin confirmed the frame
+    displays a caption uploaded through the integration."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.scope = load_exact_nodes()
+
+    def get(self, api, data):
+        return asyncio.run(self.scope["_get_photos"](api, "f1", data))
+
+    def test_caption_and_sender_are_read_from_each_photos_details(self):
+        api = FeedAPI(
+            {"__START__": page([photo("1111111", caption=None), photo("2222222", caption=None)])},
+            details={"1111111": {"caption": "Sunday brunch", "sender_name": "Grandma"},
+                     "2222222": {"caption": "clip", "sender_name": "Devin"}},
+        )
+        result = self.get(api, {"limit": 25})
+        self.assertEqual([(p["caption"], p["sender_name"]) for p in result["photos"]],
+                         [("Sunday brunch", "Grandma"), ("clip", "Devin")])
+        self.assertEqual(result["count"], 2)
+
+    def test_a_failed_details_read_leaves_that_row_without_a_caption_and_the_rest_intact(self):
+        import test_service_authorization as auth
+        for error in (auth.SkylightAPIError("down"), auth.SkylightAuthError("expired")):
+            api = FeedAPI(
+                {"__START__": page([photo("1111111", caption=None), photo("2222222", caption=None)])},
+                details={"1111111": {"caption": "ok", "sender_name": "A"}, "2222222": {"caption": "lost", "sender_name": "B"}},
+                fail=["2222222"], error=error,
+            )
+            result = self.get(api, {"limit": 25})
+            self.assertEqual(result["count"], 2)
+            self.assertEqual(result["photos"][0]["caption"], "ok")
+            self.assertIsNone(result["photos"][1]["caption"])
+            self.assertIsNone(result["photos"][1]["sender_name"])
+
+    def test_the_feed_caption_is_the_fallback_when_the_details_have_none(self):
+        api = FeedAPI({"__START__": page([photo("1111111", caption="from the feed")])}, details={"1111111": {"sender_name": "A"}})
+        result = self.get(api, {"limit": 25})
+        self.assertEqual(result["photos"][0]["caption"], "from the feed")
+        self.assertEqual(result["photos"][0]["sender_name"], "A")
+
+    def test_only_the_listed_photos_are_detailed_not_the_whole_page(self):
+        api = FeedAPI({"__START__": page([photo("1111111"), photo("2222222"), photo("3333333")])})
+        result = self.get(api, {"limit": 1})
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(api.detail_calls, [("f1", "1111111")])
+
+    def test_details_are_not_read_at_all_when_nothing_is_listed(self):
+        api = FeedAPI({"__START__": page([])})
+        self.assertEqual(self.get(api, {"limit": 25})["photos"], [])
+        self.assertEqual(api.detail_calls, [])

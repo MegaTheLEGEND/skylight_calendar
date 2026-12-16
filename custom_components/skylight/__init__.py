@@ -1098,6 +1098,11 @@ async def _get_photos(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) 
     media and are skipped, as are rows without a usable id. At most 50 pages
     are read, so a server that keeps minting fresh page tokens cannot keep
     this running.
+
+    Each listed photo's ``caption`` and ``sender_name`` are then read from its
+    details — the feed rows carry neither (wire 2026-12-15), and the web app
+    reads them the same way. One request per photo; a failed read leaves that
+    row's fields empty rather than failing the listing.
     """
     limit = int(data.get("limit") or 25)
     photos: list[dict] = []
@@ -1131,6 +1136,7 @@ async def _get_photos(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) 
                         "asset_type": attrs.get("asset_type"),
                         "status": attrs.get("status"),
                         "sender_id": attrs.get("sender_id"),
+                        "sender_name": attrs.get("sender_name"),
                     }
                 )
         if has_more or len(photos) >= limit:
@@ -1142,6 +1148,22 @@ async def _get_photos(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) 
             break
     else:
         has_more = True  # hit the page cap: more may exist
+    # The feed never carries a caption (wire 2026-12-15: the message row has
+    # no such field); the web app reads each photo's details for it. One
+    # request per listed photo, bounded by ``limit``. A failed read leaves
+    # that row without a caption rather than failing the listing.
+    for row in photos:
+        try:
+            detail = await api.get_message(frame_id, row["id"])
+        except (SkylightAPIError, SkylightAuthError) as err:
+            _LOGGER.debug(
+                "Photo %s: details unavailable (%s)", row["id"], type(err).__name__
+            )
+            continue
+        if row.get("caption") is None:
+            row["caption"] = detail.get("caption")
+        if row.get("sender_name") is None:
+            row["sender_name"] = detail.get("sender_name")
     return {"photos": photos, "count": len(photos), "has_more": has_more}
 
 

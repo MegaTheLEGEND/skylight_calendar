@@ -543,11 +543,11 @@ actions:
       caption: Someone at the door!
 ```
 
-Captions only appear on frames with Skylight Plus. Free accounts accept the caption, but the frame doesn't show it.
+Captions only appear on frames with Skylight Plus. Free accounts accept the caption, but the frame doesn't show it. The caption you sent is read back by `skylight.get_photos` either way.
 
 After an upload, `image.<frame>_latest_photo` refreshes within a few seconds instead of waiting for the next photo poll.
 
-**Delete an uploaded photo or video.** `skylight.get_photos` lists what is on the frame, newest first, with each item's `id` (plus caption, date and whether it is a photo or video); the newest is also the `id` attribute of `image.<frame>_latest_photo` (they differ when the newest item is a video: the entity shows the newest *photo*). It returns `photos` (one row per item: `id`, `caption`, `created_at`, `asset_type`, `status`, `sender_id`), `count`, and `has_more`, which means more may exist beyond the `limit` (1–100, default 25). `skylight.delete_photo` removes one for good; like `upload_media`, a signed-in user needs to be an administrator. For a doorbell snapshot that should not stay on the frame all day:
+**Delete an uploaded photo or video.** `skylight.get_photos` lists what is on the frame, newest first, with each item's `id`, `caption`, `sender_name`, date and whether it is a photo or video (the caption and sender name are read from each item's details — one request per item); the newest is also the `id` attribute of `image.<frame>_latest_photo` (they differ when the newest item is a video: the entity shows the newest *photo*). It returns `photos` (one row per item: `id`, `caption`, `created_at`, `asset_type`, `status`, `sender_id`), `count`, and `has_more`, which means more may exist beyond the `limit` (1–100, default 25). `skylight.delete_photo` removes one for good; like `upload_media`, a signed-in user needs to be an administrator. For a doorbell snapshot that should not stay on the frame all day:
 
 ```yaml
 - action: skylight.get_photos
