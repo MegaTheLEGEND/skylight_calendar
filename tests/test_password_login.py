@@ -344,8 +344,13 @@ class MfaFlowTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_without_a_code_the_sign_in_stops_at_the_challenge(self):
         self.assertTrue(issubclass(self.mod.SkylightMfaRequired, self.mod.SkylightLoginError))
-        with self.assertRaises(self.mod.SkylightMfaRequired):
+        with self.assertRaises(self.mod.SkylightMfaRequired) as ctx:
             await self.sign_in()
+        # the exception carries what the code step needs: the form (with its
+        # hidden token) and the page it was shown on
+        self.assertTrue(ctx.exception.challenge.action.endswith("/auth/mfa_challenge"))
+        self.assertIn("authenticity_token", ctx.exception.challenge.inputs)
+        self.assertTrue(ctx.exception.page_url.endswith("/auth/mfa_challenge/new"))
         # the password was posted once; nothing was posted to the challenge
         self.assertEqual([sorted(set(p) - {"_origin"}) for p in self.fake.posted],
                          [["authenticity_token", "email", "password"]])
@@ -364,13 +369,80 @@ class MfaFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(posted["_origin"], self.base)
 
     async def test_the_two_step_flow_posts_the_password_once_then_the_code(self):
-        # the config flow's shape: first call without a code, second call with it
-        with self.assertRaises(self.mod.SkylightMfaRequired):
+        # the config flow's shape: first call without a code, then the code
+        # goes to the HELD challenge — never a new authorize request
+        with self.assertRaises(self.mod.SkylightMfaRequired) as ctx:
             await self.sign_in()
-        code = await self.sign_in(mfa_code=fake_mod.MFA_CODE, password="")
+        code = await self.mod.async_answer_mfa_challenge(
+            self.session, ctx.exception.challenge, fake_mod.MFA_CODE,
+            redirect_uri=fake_mod.REDIRECT_URI, page_url=ctx.exception.page_url,
+        )
         self.assertEqual((await self.exchange(code))[0], 200)
         kinds = ["password" if "password" in p else "code" for p in self.fake.posted]
         self.assertEqual(kinds, ["password", "code"])
+        posted = self.fake.posted[1]
+        self.assertNotIn("password", posted)
+        self.assertNotIn("email", posted)
+        # No authorize request between the password POST and the code POST: the
+        # code step answered the held form directly. (A GET of the authorize URL
+        # AFTER the code is the server's own redirect issuing the code.)
+        log = [m + " " + p for m, p in self.fake.log]
+        pwd_i = log.index("POST /auth/session")
+        code_i = log.index("POST /auth/mfa_challenge")
+        between = [e for e in log[pwd_i + 1:code_i] if e.startswith("GET /oauth/authorize")]
+        self.assertEqual(between, [], between)
+
+    async def test_a_new_authorize_request_does_not_bring_the_challenge_back(self):
+        # Wire-proven 2026-12-15: this is exactly what failed live — the code
+        # step re-fetched the authorize URL, the server restarted the sign-in
+        # (prompt=login), and the step rightly refused to re-post the password.
+        with self.assertRaises(self.mod.SkylightMfaRequired):
+            await self.sign_in()
+        with self.assertRaises(self.mod.SkylightLoginError) as ctx:
+            await self.sign_in(mfa_code=fake_mod.MFA_CODE, password="")
+        self.assertIn("again", str(ctx.exception))
+
+    async def test_a_wrong_code_on_the_held_challenge_is_reported_as_such(self):
+        with self.assertRaises(self.mod.SkylightMfaRequired) as ctx:
+            await self.sign_in()
+        with self.assertRaises(self.mod.SkylightInvalidMfaCode):
+            await self.mod.async_answer_mfa_challenge(
+                self.session, ctx.exception.challenge, "000000",
+                redirect_uri=fake_mod.REDIRECT_URI, page_url=ctx.exception.page_url,
+            )
+
+    async def test_a_vanished_challenge_on_the_wire_is_a_login_error(self):
+        # The session that held the challenge is gone: the fake answers 422
+        # (its CSRF check runs before it looks for the challenge); the real
+        # server's 404 takes the same path. Either way: a login error, which
+        # the config flow routes to the browser — never a traceback.
+        with self.assertRaises(self.mod.SkylightMfaRequired) as ctx:
+            await self.sign_in()
+        fresh = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True))
+        try:
+            with self.assertRaises(self.mod.SkylightLoginError):
+                await self.mod.async_answer_mfa_challenge(
+                    fresh, ctx.exception.challenge, fake_mod.MFA_CODE,
+                    redirect_uri=fake_mod.REDIRECT_URI, page_url=ctx.exception.page_url,
+                )
+        finally:
+            await fresh.close()
+
+    async def test_a_raising_session_is_wrapped_into_a_login_error(self):
+        # HA's session does not raise on non-2xx, but a caller's might: the
+        # aiohttp error must still become a login error (review of #70)
+        with self.assertRaises(self.mod.SkylightMfaRequired) as ctx:
+            await self.sign_in()
+        raising = aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True), raise_for_status=True)
+        try:
+            with self.assertRaises(self.mod.SkylightLoginError) as out:
+                await self.mod.async_answer_mfa_challenge(
+                    raising, ctx.exception.challenge, fake_mod.MFA_CODE,
+                    redirect_uri=fake_mod.REDIRECT_URI, page_url=ctx.exception.page_url,
+                )
+            self.assertIn("during the verification step", str(out.exception))
+        finally:
+            await raising.close()
 
     async def test_a_wrong_code_is_reported_as_such(self):
         with self.assertRaises(self.mod.SkylightInvalidMfaCode):
@@ -383,8 +455,14 @@ class MfaFlowTests(unittest.IsolatedAsyncioTestCase):
         other_runner, other_base = await fake_mod.start_other(other)
         try:
             self.fake.mfa_action = f"{other_base}/steal"
-            with self.assertRaises(self.mod.SkylightLoginError) as ctx:
-                await self.sign_in(mfa_code=fake_mod.MFA_CODE)
+            with self.assertRaises(self.mod.SkylightMfaRequired) as ctx:
+                await self.sign_in()
+            with self.assertRaises(self.mod.SkylightLoginError) as ctx2:
+                await self.mod.async_answer_mfa_challenge(
+                    self.session, ctx.exception.challenge, fake_mod.MFA_CODE,
+                    redirect_uri=fake_mod.REDIRECT_URI, page_url=ctx.exception.page_url,
+                )
+            ctx.exception = ctx2.exception
             self.assertIn("Refusing to post", str(ctx.exception))
             self.assertEqual(other.log, [], "the other origin must never receive anything")
         finally:
@@ -415,11 +493,18 @@ class MfaConfigFlowTests(unittest.TestCase):
 
     def test_flow_has_an_mfa_step_wired_to_the_sign_in(self):
         src = (PKG / "config_flow.py").read_text(encoding="utf-8")
-        self.assertIn("except SkylightMfaRequired:", src)
+        self.assertIn("except SkylightMfaRequired as err:", src)
         self.assertIn("async def async_step_mfa(", src)
-        self.assertIn("mfa_code=user_input", src)
+        self.assertIn("user_input[CONF_MFA_CODE].strip()", src)
+        # the code step answers the HELD challenge and never builds an authorize URL
+        # (wire-proven 2026-12-15: a new authorize GET restarts the sign-in)
+        step = src[src.index("async def async_step_mfa("):src.index("async def _end_mfa_with_browser(")]
+        self.assertIn("async_answer_mfa_challenge(", step)
+        self.assertNotIn("_ensure_pkce", step)
+        self.assertNotIn("async_fetch_authorization_code(", step)
+        self.assertIn("self._mfa_challenge = (err.challenge, err.page_url)", src)
         # the MFA-required catch comes before the generic login-error fallback
-        self.assertLess(src.index("except SkylightMfaRequired:"), src.index("except SkylightLoginError as err:"))
+        self.assertLess(src.index("except SkylightMfaRequired as err:"), src.index("except SkylightLoginError as err:"))
         self.assertIn('step_id="mfa"', src)
 
     def test_step_strings(self):

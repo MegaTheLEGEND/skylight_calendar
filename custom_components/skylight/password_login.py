@@ -14,11 +14,14 @@ with plain HTTP requests (over HTTPS, to Skylight's own host only):
 An account with email verification on gets a step between 2 and 3: Skylight
 redirects to a challenge page (``/auth/mfa_challenge/new``) that asks for the
 code it just emailed. ``async_fetch_authorization_code`` raises
-``SkylightMfaRequired`` there; the caller asks the user for the code and calls
-it again on the same session with ``mfa_code``. The challenge form is found
-by its shape — a POST form with no password field on an mfa page — so the
-exact field names don't have to be known, and it is pinned to Skylight's own
-host exactly like the sign-in form.
+``SkylightMfaRequired`` there, carrying the challenge form as it was shown;
+the caller asks the user for the code and answers THAT form with
+``async_answer_mfa_challenge`` on the same session. It must not call the
+authorize URL again for the code: a new authorize request restarts the
+sign-in and the pending challenge is gone (wire-proven 2026-12-15). The
+challenge form is found by its shape — a POST form with no password field
+on an mfa page — so the exact field names don't have to be known, and it is
+pinned to Skylight's own host exactly like the sign-in form.
 
 The caller exchanges the code exactly as for a code the user pasted, so PKCE,
 token storage and refresh are unchanged.
@@ -70,9 +73,18 @@ class SkylightInvalidCredentials(SkylightLoginError):
 class SkylightMfaRequired(SkylightLoginError):
     """Skylight wants the emailed verification code before it signs anyone in.
 
-    Not a failure: the caller asks the user for the code and calls again with
-    ``mfa_code`` on the same session (its cookie carries the pending challenge).
+    Not a failure: the caller asks the user for the code and answers the
+    challenge THIS exception carries — ``challenge`` (the form, with its
+    hidden token) and ``page_url`` — with ``async_answer_mfa_challenge`` on
+    the same session. Wire-proven 2026-12-15: a new authorize request never
+    brings the pending challenge back (``prompt=login`` restarts the
+    sign-in), so the code step must not re-fetch the authorize URL.
     """
+
+    def __init__(self, challenge: _Form, page_url: str) -> None:
+        super().__init__("Skylight asked for the emailed verification code")
+        self.challenge = challenge
+        self.page_url = page_url
 
 
 class SkylightInvalidMfaCode(SkylightLoginError):
@@ -366,11 +378,13 @@ async def async_fetch_authorization_code(
     sign-in to the pending authorization through its session cookie, and an
     email-verification challenge to the same session.
 
-    Raises SkylightMfaRequired when Skylight asks for the emailed code (call
-    again with ``mfa_code`` on the same session, whose cookie carries the
-    pending challenge), SkylightInvalidMfaCode when that code was not
-    accepted, SkylightInvalidCredentials when Skylight shows the sign-in form
-    again, SkylightLoginError for anything unexpected, and lets aiohttp's
+    Raises SkylightMfaRequired when Skylight asks for the emailed code — the
+    exception carries the challenge form and its page; answer it with
+    ``async_answer_mfa_challenge`` on this session (a code-only call here
+    ends in a login error: Skylight restarts the sign-in on a new authorize
+    request). SkylightInvalidMfaCode when a code passed in the same call was
+    not accepted, SkylightInvalidCredentials when Skylight shows the sign-in
+    form again, SkylightLoginError for anything unexpected, and aiohttp's
     connection errors through. A caller holding both the password and the
     code may pass both and sign in in one call. The password is only ever
     sent to the sign-in form; a code-only call never posts credentials.
@@ -391,7 +405,7 @@ async def async_fetch_authorization_code(
             challenge = _mfa_form(html, page_url)
             if challenge is not None:
                 if mfa_code is None:
-                    raise SkylightMfaRequired()
+                    raise SkylightMfaRequired(challenge, page_url)
                 code, page_url, html = await _post_form(
                     session, challenge, page_url, {**challenge.inputs, _code_field(challenge) or "code": mfa_code}, redirect_uri
                 )
@@ -420,7 +434,7 @@ async def async_fetch_authorization_code(
     challenge = _mfa_form(html, page_url)
     if challenge is not None:
         if mfa_code is None:
-            raise SkylightMfaRequired()
+            raise SkylightMfaRequired(challenge, page_url)
         code, page_url, html = await _post_form(
             session, challenge, page_url, {**challenge.inputs, _code_field(challenge) or "code": mfa_code}, redirect_uri
         )
@@ -428,6 +442,40 @@ async def async_fetch_authorization_code(
     raise SkylightLoginError(
         f"Sign-in ended on an unexpected page: {_up.urlparse(page_url).path}"
     )
+
+
+async def async_answer_mfa_challenge(
+    session: aiohttp.ClientSession,
+    challenge: _Form,
+    mfa_code: str,
+    *,
+    redirect_uri: str,
+    page_url: str,
+) -> str:
+    """Answer the challenge held from ``SkylightMfaRequired`` and return the code.
+
+    The code goes to the challenge form's own action with its hidden token on
+    the session that was shown the challenge — nothing else. Wire-proven
+    2026-12-15: ``POST /auth/mfa_challenge`` with ``authenticity_token`` and
+    ``code`` redirects back with the authorization code; re-fetching the
+    authorize URL instead restarts the sign-in and loses the challenge.
+
+    Raises ``SkylightInvalidMfaCode`` when the form comes back, and
+    ``SkylightLoginError`` when Skylight answers anything else (the session
+    that held the challenge is gone, its page changed): the browser route
+    handles those. Never posts credentials.
+    """
+    try:
+        code, page_url, html = await _post_form(
+            session, challenge, page_url,
+            {**challenge.inputs, _code_field(challenge) or "code": mfa_code},
+            redirect_uri,
+        )
+    except aiohttp.ClientResponseError as err:
+        raise SkylightLoginError(
+            f"HTTP {err.status} during the verification step"
+        ) from err
+    return _finish(code, page_url, html, mfa=True)
 
 
 def _finish(code: str | None, page_url: str, html: str, *, mfa: bool) -> str:

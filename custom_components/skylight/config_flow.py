@@ -66,6 +66,7 @@ from .password_login import (
     SkylightInvalidMfaCode,
     SkylightLoginError,
     SkylightMfaRequired,
+    async_answer_mfa_challenge,
     async_fetch_authorization_code,
 )
 
@@ -144,8 +145,11 @@ class SkylightConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._frames: list[dict] = []
         self._reauth_entry: ConfigEntry | None = None
         self._email: str = ""
-        # The session holding a pending email-verification challenge, if any.
+        # The session holding a pending email-verification challenge, if any,
+        # and the challenge form as it was shown (the code step answers THAT
+        # form: a new authorize request never brings the challenge back).
         self._mfa_session: aiohttp.ClientSession | None = None
+        self._mfa_challenge: tuple[object, str] | None = None
 
     # ── Primary user step: email + password ──────────────────────────────
 
@@ -184,12 +188,15 @@ class SkylightConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     authorize_url=auth_url,
                     redirect_uri=OAUTH_REDIRECT_URI,
                 )
-            except SkylightMfaRequired:
+            except SkylightMfaRequired as err:
                 # Skylight wants the emailed verification code. Keep this
-                # session: its cookie carries the pending challenge, so the
-                # code step never needs the password again.
+                # session and the challenge it was shown: the code step answers
+                # that form directly, so it never needs the password again and
+                # never re-fetches the authorize URL (which, wire-proven, only
+                # restarts the sign-in and loses the challenge).
                 self._email = email
                 self._mfa_session = session
+                self._mfa_challenge = (err.challenge, err.page_url)
                 session = None
                 return await self.async_step_mfa()
             except SkylightInvalidCredentials:
@@ -243,26 +250,31 @@ class SkylightConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """Ask for the verification code and finish the sign-in it was holding."""
         errors = dict(errors or {})
         session = self._mfa_session
-        if session is None:
+        held = self._mfa_challenge
+        if session is None or held is None:
+            # Both are set together and cleared together; if the invariant is
+            # ever broken, drop the session rather than leave it held.
+            if session is not None:
+                session.detach()
+                self._mfa_session = None
+            self._mfa_challenge = None
             return await self.async_step_user()
         if user_input is not None:
             try:
-                code = await async_fetch_authorization_code(
+                # Never the password, never a new authorize request: the code
+                # goes to the challenge form this flow was shown, on its session.
+                code = await async_answer_mfa_challenge(
                     session,
-                    email=self._email,
-                    # Never the password: the pending challenge lives in the
-                    # session cookie, and a vanished challenge falls back to
-                    # the browser route instead of re-posting credentials.
-                    password="",
-                    authorize_url=self._ensure_pkce(),
+                    held[0],
+                    user_input[CONF_MFA_CODE].strip(),
                     redirect_uri=OAUTH_REDIRECT_URI,
-                    mfa_code=user_input[CONF_MFA_CODE].strip(),
+                    page_url=held[1],
                 )
             except SkylightInvalidMfaCode:
                 errors["base"] = "invalid_mfa_code"
             except SkylightLoginError as err:
-                # The challenge expired, or Skylight's page changed: the
-                # browser route handles verification natively.
+                # The challenge expired or its session is gone, or Skylight's
+                # page changed: the browser route handles verification natively.
                 _LOGGER.warning(
                     "Skylight's verification step didn't complete (%s); "
                     "falling back to signing in with a browser", err
@@ -274,6 +286,7 @@ class SkylightConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             else:
                 session.detach()
                 self._mfa_session = None
+                self._mfa_challenge = None
                 result = await self._async_finish_with_code(code, errors)
                 if result is not None:
                     return result
@@ -299,6 +312,7 @@ class SkylightConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if self._mfa_session is not None:
             self._mfa_session.detach()
             self._mfa_session = None
+        self._mfa_challenge = None
         return await self.async_step_browser()
 
     # ── Fallback: sign in in a browser and paste the code ────────────────

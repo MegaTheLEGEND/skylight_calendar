@@ -92,9 +92,10 @@ class FakeSkylight:
         q = request.query
         if q.get("client_id") != "skylight-mobile" or q.get("redirect_uri") != REDIRECT_URI:
             return web.Response(status=400, text="The redirect uri included is not valid.")
-        if sess.get("awaiting_mfa"):
-            sess["return_to"] = request.path_qs
-            raise self._with_cookie(web.HTTPFound("/auth/mfa_challenge/new"), sid)
+        # Wire-proven 2026-12-15: a NEW authorize request while a challenge is
+        # pending does NOT bring the challenge back — prompt=login restarts the
+        # sign-in. The pending challenge stays answerable only by POSTing the
+        # code to /auth/mfa_challenge on the same session.
         if not sess.get("user") or (q.get("prompt") == "login" and not sess.get("fresh")):
             sess["return_to"] = request.path_qs
             sess.pop("user", None)
@@ -114,8 +115,6 @@ class FakeSkylight:
     async def login_form(self, request: web.Request) -> web.StreamResponse:
         self.log.append(("GET", request.path_qs))
         sid, sess = self._session(request)
-        if sess.get("awaiting_mfa"):
-            raise self._with_cookie(web.HTTPFound("/auth/mfa_challenge/new"), sid)
         if self.mode == "no_form":
             return self._with_cookie(web.Response(content_type="text/html", text="<p>Down for maintenance</p>"), sid)
         html = FORM.format(token=sess["token"], flash="")
