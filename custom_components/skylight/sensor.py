@@ -114,6 +114,12 @@ DEVICE_DIAGNOSTICS: tuple[SensorEntityDescription, ...] = (
 )
 
 
+# Settings whose ``null`` means "none selected", not "unknown": the frame
+# reports no sleep sound as null, and HA's "unknown" reads like a failure
+# where the Skylight app shows "Off". Only keys listed here map that way.
+_NULL_MEANS_OFF: frozenset[str] = frozenset({"sleep_sound"})
+
+
 class SkylightDeviceDiagnostic(SkylightDeviceEntity, SensorEntity):
     """A device setting surfaced read-only."""
 
@@ -137,7 +143,9 @@ class SkylightDeviceDiagnostic(SkylightDeviceEntity, SensorEntity):
     @property
     def native_value(self) -> str | None:
         raw = self._raw_value
-        return None if raw is None else str(raw)
+        if raw is None:
+            return "off" if self.entity_description.key in _NULL_MEANS_OFF else None
+        return str(raw)
 
 
 def _category_label_map(data: dict) -> dict[str, str]:
