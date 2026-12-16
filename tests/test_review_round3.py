@@ -56,7 +56,7 @@ class MfaConfigFlowBehaviourTests(unittest.IsolatedAsyncioTestCase):
         # one module instance: `except` matches class identity
         self.mod = pwd.load_password_login()
 
-    def load_flow(self, fetch):
+    def load_flow(self, fetch, answer=None):
         mod = self.mod
         tree = ast.parse((PKG / "config_flow.py").read_text(encoding="utf-8"))
         cls = next(c for c in tree.body if isinstance(c, ast.ClassDef) and any(isinstance(m, ast.AsyncFunctionDef) and m.name == "async_step_mfa" for m in c.body))
@@ -71,6 +71,7 @@ class MfaConfigFlowBehaviourTests(unittest.IsolatedAsyncioTestCase):
             "SkylightInvalidMfaCode": mod.SkylightInvalidMfaCode, "SkylightLoginError": mod.SkylightLoginError,
             "SkylightInvalidCredentials": mod.SkylightInvalidCredentials, "SkylightMfaRequired": mod.SkylightMfaRequired,
             "async_fetch_authorization_code": fetch,
+            "async_answer_mfa_challenge": answer if answer is not None else fetch,
         }
         exec(compile(ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[])), str(PKG / "config_flow.py"), "exec"), scope)
         detached = []
@@ -78,6 +79,7 @@ class MfaConfigFlowBehaviourTests(unittest.IsolatedAsyncioTestCase):
         flow = NS(
             _mfa_session=session, _email="parent@example.com", _ensure_pkce=lambda: "https://ourskylight.com/oauth/authorize",
             _verifier="v", _challenge="c",
+            _mfa_challenge=(mod._Form("/auth/mfa_challenge", "post"), "https://ourskylight.com/auth/mfa_challenge/new"),
         )
         flow.async_step_mfa = scope["async_step_mfa"].__get__(flow)
         flow._end_mfa_with_browser = scope["_end_mfa_with_browser"].__get__(flow)
@@ -98,10 +100,10 @@ class MfaConfigFlowBehaviourTests(unittest.IsolatedAsyncioTestCase):
         return flow, detached
 
     async def test_a_wrong_code_reshows_the_form_with_its_error(self):
-        async def fetch(session, **kw):
+        async def answer(session, challenge, code, **kw):
             raise self.mod.SkylightInvalidMfaCode("again")
 
-        flow, detached = self.load_flow(fetch)
+        flow, detached = self.load_flow(None, answer)
         out = await flow.async_step_mfa({"mfa_code": "000000"})
         self.assertEqual(out[0], "FORM")
         self.assertEqual(out[1]["errors"], {"base": "invalid_mfa_code"})
@@ -109,28 +111,51 @@ class MfaConfigFlowBehaviourTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(detached, [])
 
     async def test_a_login_error_goes_to_the_browser_and_detaches(self):
-        async def fetch(session, **kw):
+        async def answer(session, challenge, code, **kw):
             raise self.mod.SkylightLoginError("expired")
 
-        flow, detached = self.load_flow(fetch)
+        flow, detached = self.load_flow(None, answer)
         self.assertEqual(await flow.async_step_mfa({"mfa_code": "123456"}), "BROWSER")
         self.assertEqual(detached, [True])
         self.assertIsNone(flow._mfa_session)
+        self.assertIsNone(flow._mfa_challenge)
+
+    async def test_without_a_held_challenge_it_restarts_at_the_user_step(self):
+        async def answer(session, challenge, code, **kw):
+            raise AssertionError("must not be called")
+
+        flow, detached = self.load_flow(None, answer)
+        flow._mfa_challenge = None
+        self.assertEqual(await flow.async_step_mfa({"mfa_code": "123456"}), "USER")
+        self.assertEqual(detached, [])
 
     async def test_success_finishes_with_the_code_and_detaches(self):
         seen = {}
+        authorize_calls = []
 
-        async def fetch(session, **kw):
-            seen.update(kw)
+        async def fetch(*a, **kw):
+            authorize_calls.append(kw)
+            raise AssertionError("the code step must never re-fetch the authorize URL")
+
+        async def answer(session, challenge, code, **kw):
+            seen.update(session=session, challenge=challenge, code=code, **kw)
             return "the-code"
 
-        flow, detached = self.load_flow(fetch)
+        flow, detached = self.load_flow(fetch, answer)
+        held = flow._mfa_challenge
         self.assertEqual(await flow.async_step_mfa({"mfa_code": " 123456 "}), ("DONE", "the-code"))
-        self.assertEqual(seen["mfa_code"], "123456")
-        self.assertEqual(seen["password"], "")
-        self.assertEqual(seen["email"], "parent@example.com")
+        # the held challenge is answered as it was shown: same session, same form, same page
+        self.assertIs(seen["challenge"], held[0])
+        self.assertEqual(seen["page_url"], held[1])
+        self.assertEqual(seen["redirect_uri"], "https://ourskylight.com/welcome")
+        self.assertEqual(seen["code"], "123456")
+        self.assertNotIn("password", seen)
+        self.assertNotIn("email", seen)
+        self.assertNotIn("authorize_url", seen)
+        self.assertEqual(authorize_calls, [])
         self.assertEqual(detached, [True])
         self.assertIsNone(flow._mfa_session)
+        self.assertIsNone(flow._mfa_challenge)
 
     async def test_without_a_pending_session_it_restarts_at_the_user_step(self):
         async def fetch(session, **kw):
@@ -178,13 +203,15 @@ class MfaFinishErrorHandoffTests(unittest.IsolatedAsyncioTestCase):
             "SkylightMfaRequired": mod.SkylightMfaRequired,
         }
 
-        async def fetch(session, **kw):
+        async def fetch(*a, **kw):
             return "the-code"
 
         scope["async_fetch_authorization_code"] = fetch
+        scope["async_answer_mfa_challenge"] = fetch
         exec(compile(ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[])), str(PKG / "config_flow.py"), "exec"), scope)
         detached = []
-        flow = NS(_mfa_session=NS(detach=lambda: detached.append(True)), _email="e", _ensure_pkce=lambda: "https://a")
+        flow = NS(_mfa_session=NS(detach=lambda: detached.append(True)), _email="e", _ensure_pkce=lambda: "https://a",
+                  _mfa_challenge=(mod._Form("/auth/mfa_challenge", "post"), "https://ourskylight.com/auth/mfa_challenge/new"))
         flow.async_step_mfa = scope["async_step_mfa"].__get__(flow)
         flow._end_mfa_with_browser = scope["_end_mfa_with_browser"].__get__(flow)
         handed = {}
