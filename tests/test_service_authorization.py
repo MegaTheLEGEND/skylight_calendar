@@ -62,7 +62,7 @@ def load_exact_nodes():
     for node in tree.body:
         if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (node.name in function_names or node.name == '_list_color')) or (
             isinstance(node, ast.ClassDef) and node.name in {'UploadPathNotAllowed', 'UploadTooLarge'}
-        ) or (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in {'_DEFAULT_LIST_COLOR', '_HEX_RE', 'MAX_UPLOAD_BYTES'} for t in node.targets)):
+        ) or (isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in {'_DEFAULT_LIST_COLOR', '_HEX_RE', 'MAX_UPLOAD_BYTES', '_PHOTOS_DETAIL_BUDGET_SECONDS'} for t in node.targets)):
             nodes.append(node)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -70,7 +70,7 @@ def load_exact_nodes():
                 nodes.append(node)
     future = ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0)
     module = ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[]))
-    scope = {'re': re, 'math': math, 'DOMAIN': 'skylight', 'POLICY_CONTROL': 'control', 'CHORE_COMPLETE_STATUSES': frozenset({'complete', 'completed'}), '_frame_plus': __import__('test_api_http').load_api_module()._frame_plus, 'HomeAssistantError': HomeAssistantError, 'Unauthorized': Unauthorized, 'UnknownUser': UnknownUser, 'SkylightAPIError': SkylightAPIError, 'SkylightAuthError': SkylightAuthError, 'raise_write_error': load_raise_write_error(HomeAssistantError), 'date': date, 'timedelta': __import__('datetime').timedelta, 'datetime': datetime, 'SupportsResponse': NS(ONLY='only'), 'dt_util': NS(now=lambda: datetime(2025,1,1), get_default_time_zone=lambda: 'UTC'), 'mimetypes': mimetypes, '_LOGGER': logging.getLogger('offline'), 'split_chore_uid': load_chore_ids().split_chore_uid}
+    scope = {'re': re, 'math': math, 'DOMAIN': 'skylight', 'POLICY_CONTROL': 'control', 'CHORE_COMPLETE_STATUSES': frozenset({'complete', 'completed'}), '_frame_plus': __import__('test_api_http').load_api_module()._frame_plus, 'HomeAssistantError': HomeAssistantError, 'Unauthorized': Unauthorized, 'UnknownUser': UnknownUser, 'SkylightAPIError': SkylightAPIError, 'SkylightAuthError': SkylightAuthError, 'raise_write_error': load_raise_write_error(HomeAssistantError), 'date': date, 'timedelta': __import__('datetime').timedelta, 'datetime': datetime, 'SupportsResponse': NS(ONLY='only'), 'dt_util': NS(now=lambda: datetime(2025,1,1), get_default_time_zone=lambda: 'UTC'), 'mimetypes': mimetypes,            '_LOGGER': logging.getLogger('offline'), 'asyncio': __import__('asyncio'), 'split_chore_uid': load_chore_ids().split_chore_uid}
     for node in ast.walk(module):
         if isinstance(node, ast.Name) and node.id.endswith('_SCHEMA'):
             scope[node.id] = object()

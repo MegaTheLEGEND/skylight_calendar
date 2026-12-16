@@ -1355,6 +1355,28 @@ class SkylightAPI:
             params={"page_token": page_token},
         )
 
+    async def get_message(self, frame_id: str, message_id: str) -> dict:
+        """One upload's details — the only place a photo's caption lives.
+
+        The feed (``get_messages``) carries no caption field at all (wire
+        2026-12-15); the web app reads each photo's details for it
+        (``GET /api/frames/{fid}/messages/{id}``: ``caption``,
+        ``sender_name``, ``comments_count`` …). Returns the row's
+        ``attributes``; a 200 without a data/attributes object is an API
+        error, never an empty caption.
+        """
+        resp = await self._request(
+            "GET", f"/api/frames/{_id(frame_id)}/messages/{_id(message_id)}"
+        )
+        data = resp.get("data") if isinstance(resp, dict) else None
+        attrs = data.get("attributes") if isinstance(data, dict) else None
+        if not isinstance(attrs, dict):
+            shape = f"data is {type(data).__name__}" if isinstance(data, dict) else f"document is {type(data).__name__}"
+            if isinstance(data, dict):
+                shape = f"attributes is {type(attrs).__name__}"
+            raise SkylightAPIError(f"message → 200 with an unexpected shape ({shape})")
+        return attrs
+
     async def delete_message(self, frame_id: str, message_id: str) -> None:
         """Delete one uploaded photo or video from the frame.
 

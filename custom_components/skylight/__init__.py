@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import mimetypes
@@ -1086,6 +1087,11 @@ async def _get_rewards(api: SkylightAPI, frame_id: str, data: Mapping[str, Any])
     return {"rewards": rewards}
 
 
+# Total time _get_photos may spend reading photo details, so a stalling
+# server cannot hold one service call for limit × the request timeout.
+_PHOTOS_DETAIL_BUDGET_SECONDS = 30.0
+
+
 async def _get_photos(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> dict:
     """List the frame's uploaded photos and videos with their IDs (read-only).
 
@@ -1098,6 +1104,11 @@ async def _get_photos(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) 
     media and are skipped, as are rows without a usable id. At most 50 pages
     are read, so a server that keeps minting fresh page tokens cannot keep
     this running.
+
+    Each listed photo's ``caption`` and ``sender_name`` are then read from its
+    details — the feed rows carry neither (wire 2026-12-15), and the web app
+    reads them the same way. One request per photo; a failed read leaves that
+    row's fields empty rather than failing the listing.
     """
     limit = int(data.get("limit") or 25)
     photos: list[dict] = []
@@ -1131,6 +1142,7 @@ async def _get_photos(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) 
                         "asset_type": attrs.get("asset_type"),
                         "status": attrs.get("status"),
                         "sender_id": attrs.get("sender_id"),
+                        "sender_name": attrs.get("sender_name"),
                     }
                 )
         if has_more or len(photos) >= limit:
@@ -1142,6 +1154,33 @@ async def _get_photos(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) 
             break
     else:
         has_more = True  # hit the page cap: more may exist
+    # The feed never carries a caption (wire 2026-12-15: the message row has
+    # no such field); the web app reads each photo's details for it. One
+    # request per listed photo, bounded by ``limit`` and by an overall budget.
+    # A failed read leaves that row without a caption rather than failing the
+    # listing; an auth failure ends the reads (every further one would only
+    # re-trigger a token refresh), as does a spent budget.
+    # The loop's clock, not ``import time``: under HA's loader a stdlib import
+    # inside this package resolves to a sibling module of the same name (the
+    # time.py platform), which has no monotonic (live 2026-12-15).
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _PHOTOS_DETAIL_BUDGET_SECONDS
+    for idx, row in enumerate(photos):
+        if loop.time() > deadline:
+            _LOGGER.debug("Photo details: budget spent; %d rows left without one", len(photos) - idx)
+            break
+        try:
+            detail = await api.get_message(frame_id, row["id"])
+        except SkylightAuthError as err:
+            _LOGGER.debug("Photo %s: details unavailable (%s); stopping", row["id"], type(err).__name__)
+            break
+        except SkylightAPIError as err:
+            _LOGGER.debug("Photo %s: details unavailable (%s)", row["id"], type(err).__name__)
+            continue
+        if not row.get("caption"):
+            row["caption"] = detail.get("caption")
+        if not row.get("sender_name"):
+            row["sender_name"] = detail.get("sender_name")
     return {"photos": photos, "count": len(photos), "has_more": has_more}
 
 

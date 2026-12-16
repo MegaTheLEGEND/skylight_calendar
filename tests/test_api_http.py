@@ -90,6 +90,23 @@ def fake_skylight(log):
         return web.json_response({"data": {"id": request.match_info["device"],
                                            "attributes": {"currently_sleeping": True}}})
 
+    async def message_details(request):
+        # One upload's details — the only place a caption lives (web app HAR, 2026-12-15).
+        # Shapes by id so the tests can exercise odd-but-200 documents.
+        mid = request.match_info["id"]
+        log.append((request.method, request.path, None, request.headers.get("Authorization")))
+        docs = {
+            "1111111": {"data": {"id": "1111111", "type": "message_status", "attributes": {"caption": "Sunday brunch", "sender_name": "Grandma"}}},
+            "odd-none": {"data": None},
+            "odd-str": {"data": "x"},
+            "odd-attrs-str": {"data": {"attributes": "x"}},
+            "odd-attrs-none": {"data": {"attributes": None}},
+            "odd-empty": {},
+        }
+        if mid in docs:
+            return web.json_response(docs[mid])
+        return web.json_response({"error": "not_found"}, status=404)
+
     async def delete_message(request):
         # The website's delete for an uploaded photo (captured 2026-12-14):
         # DELETE on the message resource. "gone" answers like an endpoint
@@ -154,6 +171,7 @@ def fake_skylight(log):
     app.router.add_delete("/api/frames/{frame}/chores/{chore}", delete)
     app.router.add_post("/api/frames/{frame}/devices/{device}/{action}", device_action)
     app.router.add_delete("/api/frames/{frame}/messages/{id}", delete_message)
+    app.router.add_get("/api/frames/{frame}/messages/{id}", message_details)
     app.router.add_get("/api/frames/{frame}/messages", messages)
     app.router.add_post("/api/frames/{frame}/lists", create_list)
     app.router.add_put("/api/frames/{frame}/lists/{list}", update_list)
@@ -618,6 +636,55 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
         with unittest.mock.patch.object(self.api, "get_cloud_upload_credentials", shaped), self.assertRaises(self.mod.SkylightAPIError) as ctx:
             await self.api.upload_media(["f1"], b"bytes", "jpg", "image/jpeg")
         self.assertIn("malformed", str(ctx.exception))
+
+
+
+
+class GetMessageHttpTests(unittest.IsolatedAsyncioTestCase):
+    """api.get_message: the path goes through _id(), a 200 without a data/attributes
+    object is an API error, a non-2xx passes through as one."""
+
+    async def asyncSetUp(self):
+        self.mod = load_api_module()
+        self.log = []
+        self.runner = web.AppRunner(fake_skylight(self.log))
+        await self.runner.setup()
+        site = web.TCPSite(self.runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        self._old_base = self.mod.BASE_URL
+        self.mod.BASE_URL = f"http://127.0.0.1:{port}"
+        self.session = ClientSession()
+        self.api = self.mod.SkylightAPI(self.session, "access", "refresh")
+
+    async def asyncTearDown(self):
+        self.mod.BASE_URL = self._old_base
+        await self.session.close()
+        await self.runner.cleanup()
+
+    async def test_returns_the_rows_attributes_and_builds_the_path_through_the_id_guard(self):
+        attrs = await self.api.get_message("f1", "1111111")
+        self.assertEqual(attrs, {"caption": "Sunday brunch", "sender_name": "Grandma"})
+        self.assertEqual([e[:2] for e in self.log if e[1].endswith("/messages/1111111")], [("GET", "/api/frames/f1/messages/1111111")])
+
+    async def test_an_unsafe_message_id_is_refused_before_any_request(self):
+        for bad in ("../frames/other/messages/1", "..", "1?x=1"):
+            with self.subTest(id=bad), self.assertRaises(self.mod.SkylightAPIError) as ctx:
+                await self.api.get_message("f1", bad)
+            self.assertIn("not an identifier", str(ctx.exception))
+        self.assertEqual(self.log, [])
+
+    async def test_a_200_without_an_attributes_object_is_an_api_error(self):
+        for mid in ("odd-none", "odd-str", "odd-attrs-str", "odd-attrs-none", "odd-empty"):
+            with self.subTest(id=mid), self.assertRaises(self.mod.SkylightAPIError) as ctx:
+                await self.api.get_message("f1", mid)
+            self.assertIn("unexpected shape", str(ctx.exception))
+            self.assertNotIn("x", str(ctx.exception).split("shape")[-1])  # described, never echoed
+
+    async def test_a_404_is_an_api_error_naming_the_status(self):
+        with self.assertRaises(self.mod.SkylightAPIError) as ctx:
+            await self.api.get_message("f1", "9999999")
+        self.assertIn("404", str(ctx.exception))
 
 
 if __name__ == "__main__":
