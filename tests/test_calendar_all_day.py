@@ -208,5 +208,31 @@ def asyncio_run(coro):
     return asyncio.run(coro)
 
 
+class RecurringRowTests(unittest.TestCase):
+    """A row of a repeating event is marked with a recurrence_id so HA's calendar asks which
+    events to change (L9). The wire marks such rows with recurring/rrule; the uid stays the
+    composite occurrence id, which is what Skylight addresses (and writes series-wide)."""
+
+    def parse(self, attrs):
+        scope = load_calendar_nodes()
+        rows = scope["_parse_events"]({"data": [{"id": attrs.pop("id", "12345-1797951600"), "attributes": dict({"summary": "REPRO", "starts_at": "2030-10-11T09:00:00-05:00", "ends_at": "2030-10-11T09:15:00-05:00"}, **attrs)}]})
+        return rows[0]
+
+    def test_a_recurring_row_carries_a_recurrence_id_equal_to_its_uid(self):
+        for marks in ({"recurring": True}, {"rrule": ["RRULE:FREQ=WEEKLY"]}, {"recurring": True, "rrule": ["RRULE:FREQ=WEEKLY;BYDAY=MO"]}):
+            ev = self.parse(dict(marks))
+            self.assertEqual(ev.recurrence_id, "12345-1797951600", marks)
+            self.assertEqual(ev.uid, "12345-1797951600")
+
+    def test_a_plain_row_has_no_recurrence_id(self):
+        ev = self.parse({})
+        self.assertIsNone(ev.recurrence_id)
+
+    def test_recurring_false_with_a_rule_is_still_marked(self):
+        # defensive: the rule is the stronger signal
+        ev = self.parse({"recurring": False, "rrule": ["RRULE:FREQ=DAILY"]})
+        self.assertEqual(ev.recurrence_id, "12345-1797951600")
+
+
 if __name__ == "__main__":
     unittest.main()
