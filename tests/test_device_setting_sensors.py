@@ -70,9 +70,11 @@ class DeviceSettingSensorTests(unittest.TestCase):
         self.assertEqual(self.sensor("sleep_sound", "rain").native_value, "rain")
 
     def test_only_sleep_sound_maps_null_to_off(self):
-        for key in ("sleep_mode", "nightlight_color", "slideshow_style", "timezone"):
-            if any(d.key == key for d in self.scope["DEVICE_DIAGNOSTICS"]):
-                self.assertIsNone(self.sensor(key, None).native_value, key)
+        # every diagnostic that exists now or is added later, except the one key
+        others = [d.key for d in self.scope["DEVICE_DIAGNOSTICS"] if d.key != "sleep_sound"]
+        self.assertIn("sleep_mode", others)  # the list is not empty by accident
+        for key in others:
+            self.assertIsNone(self.sensor(key, None).native_value, key)
 
     def test_the_mapping_is_one_explicit_key(self):
         self.assertEqual(set(self.scope["_NULL_MEANS_OFF"]), {"sleep_sound"})
