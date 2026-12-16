@@ -45,13 +45,15 @@ Click this button to open Skylight in your Home Assistant's Marketplace:
 
 Then select **Download**, restart Home Assistant if asked, and continue with [Setup](#setup). Or step by step:
 
-**Through the Marketplace.** HACS is built in as the Marketplace, so there's nothing extra to install.
+**Through the Marketplace.** HACS is built in as the Marketplace, so there's nothing extra to install, and Skylight is in its default catalog — no link to paste and no GitHub account needed.
 
 1. Go to **Settings → Marketplace**. If this is your first visit, accept the first-run notice.
-2. Select **Add from link**, paste `https://github.com/MegaTheLEGEND/skylight_calendar`, and choose **Integration** if asked. Adding a link needs the Marketplace to be connected to a GitHub account.
-3. Open **Skylight** and select **Download**.
+2. Search for **Skylight** and open it.
+3. Select **Download**.
 4. If asked to restart, use the restart repair under **Settings → System → Repairs**.
 5. Continue with [Setup](#setup).
+
+If the search doesn't find it — a Marketplace that hasn't refreshed its catalog yet — open the **⋮** menu and refresh, or fall back to **Add from link** with `https://github.com/MegaTheLEGEND/skylight_calendar` (choose **Integration** if asked; adding a link needs the Marketplace connected to a GitHub account).
 
 
 You're told when updates are available. Installs made through HACS on an older release were moved to the Marketplace automatically by Home Assistant 2026.11.
