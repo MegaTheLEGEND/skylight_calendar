@@ -13,7 +13,6 @@ means "no due date after this update", never "left untouched".
 from __future__ import annotations
 
 import ast
-import asyncio
 import unittest
 from datetime import date, datetime
 from pathlib import Path
@@ -58,7 +57,7 @@ def load():
     exec(compile((PKG / "chore_ids.py").read_text(encoding="utf-8"), str(PKG / "chore_ids.py"), "exec"), ids_scope)  # noqa: S102
     src = (PKG / "todo.py").read_text(encoding="utf-8")
     tree = ast.parse(src)
-    wanted = {"_chore_start", "_same_day", "_chore_is_complete"}
+    wanted = {"_chore_start", "_same_day", "_cached_start", "_chore_is_complete"}
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
     nodes.append(next(c for c in tree.body if isinstance(c, ast.ClassDef) and n_name(c) == "SkylightMemberChoreTodo"))
     future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
@@ -111,14 +110,14 @@ class _Coordinator(NS):
 def entity(scope, rows):
     api = FakeApi()
     coord = _Coordinator(rows)
-    coord.async_request_refresh = _fake_refresh
+
+    async def counting_refresh():
+        coord.requested += 1
+
+    coord.async_request_refresh = counting_refresh
     ent = scope["SkylightMemberChoreTodo"](coord, api, "111", "Kitchen", "777", "Devin")
     ent.async_write_ha_state = lambda: setattr(ent, "state_writes", getattr(ent, "state_writes", 0) + 1)
     return ent, api
-
-
-async def _fake_refresh():
-    return None
 
 
 def cached(ent):
@@ -186,7 +185,7 @@ class UndatedChoreTests(unittest.IsolatedAsyncioTestCase):
         await ent.async_update_todo_item(_TodoItem(uid="12345", summary="Trash", status="needs_action", due=None, description="old"))
         self.assertIsNone(cached(ent)["start"])
         self.assertEqual(ent.state_writes, 1)
-        self.assertEqual(ent.coordinator.requested, 0)  # the poll stays debounced
+        self.assertEqual(ent.coordinator.requested, 1)  # folded first, then exactly one debounced poll
         await ent.async_update_todo_item(_TodoItem(uid="12345", summary="Bins", status="needs_action", due=None, description=None))
         self.assertEqual(api.updated[-1].attributes, {"summary": "Bins", "description": None})
         self.assertEqual((cached(ent)["summary"], cached(ent)["description"]), ("Bins", None))
@@ -196,6 +195,32 @@ class UndatedChoreTests(unittest.IsolatedAsyncioTestCase):
         await ent.async_delete_todo_items(["12345"])
         self.assertEqual(ent.coordinator.data["chores"]["data"], [])
         self.assertEqual(ent.state_writes, 1)
+
+    async def test_deleting_an_occurrence_of_a_series_clears_every_sibling_from_the_cached_view(self):
+        rows = [chore_row(cid="12345-2026-12-26"), chore_row(cid="12345-2026-12-27"), chore_row(cid="67890")]
+        ent, _api = entity(self.scope, rows)
+        await ent.async_delete_todo_items(["12345-2026-12-26"])
+        self.assertEqual([r["id"] for r in ent.coordinator.data["chores"]["data"]], ["67890"])
+
+    async def test_a_row_with_null_attributes_takes_the_write(self):
+        ent, _api = entity(self.scope, [{"id": "12345", "attributes": None, "relationships": {"category": {"data": {"id": "777"}}}}])
+        ent._chore_attributes = lambda uid: {"summary": "Trash"}
+        await ent.async_update_todo_item(_TodoItem(uid="12345", summary="Bins", status="needs_action", due=None, description=None))
+        self.assertEqual(cached(ent)["summary"], "Bins")
+
+    async def test_the_compare_uses_the_same_date_chain_the_item_renders_from(self):
+        row = chore_row(start=None)
+        row["attributes"]["due_date"] = "2026-12-25"
+        ent, api = entity(self.scope, [row])
+        await ent.async_update_todo_item(_TodoItem(uid="12345", summary="Trash", status="needs_action", due=None, description="old"))
+        self.assertEqual(api.updated[0].attributes, {"start": None})
+
+    async def test_an_update_without_a_status_still_folds_into_the_cached_view(self):
+        # unreachable through HA today (it always passes the merged status); the fold must not depend on it
+        ent, _api = entity(self.scope, [chore_row()])
+        await ent.async_update_todo_item(_TodoItem(uid="12345", summary="Bins", status=None, due=None, description="old"))
+        self.assertEqual(cached(ent)["summary"], "Bins")
+        self.assertEqual((ent.state_writes, ent.coordinator.requested), (1, 1))
 
     async def test_a_cached_row_with_no_attributes_table_still_takes_the_write(self):
         ent, _api = entity(self.scope, [{"id": "12345", "relationships": {"category": {"data": {"id": "777"}}}}])

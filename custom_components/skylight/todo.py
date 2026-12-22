@@ -171,6 +171,11 @@ def _chore_start(due: date | datetime | None) -> str | None:
     return None
 
 
+def _cached_start(attrs: Mapping[str, Any]) -> object:
+    """The day the item's due date is rendered from — the same chain ``todo_items`` uses."""
+    return attrs.get("start") or attrs.get("date") or attrs.get("due_date")
+
+
 def _same_day(a: object, b: object) -> bool:
     """Whether two chore ``start`` values name the same day (``None`` = undated)."""
     left = str(a)[:10] if a else None
@@ -421,12 +426,21 @@ class SkylightMemberChoreTodo(
         rows = raw if isinstance(raw, list) else (raw.get("data") if isinstance(raw, dict) else None)
         if not rows:
             return
-        for index, row in enumerate(rows):
-            if isinstance(row, dict) and str(row.get("id")) == str(uid):
-                if removed:
-                    rows.pop(index)
-                elif attributes:
-                    row.setdefault("attributes", {}).update(attributes)
+        series = split_chore_uid(uid).series
+        for index in range(len(rows) - 1, -1, -1):
+            row = rows[index]
+            if not isinstance(row, dict):
+                continue
+            row_id = str(row.get("id"))
+            if row_id != str(uid) and not (removed and (row_id == series or row_id.startswith(series + "-"))):
+                continue
+            if removed:
+                rows.pop(index)
+            elif attributes:
+                attrs = row.get("attributes")
+                attrs = attrs if isinstance(attrs, dict) else {}
+                attrs.update(attributes)
+                row["attributes"] = attrs
                 break
         self.async_write_ha_state()
 
@@ -449,7 +463,7 @@ class SkylightMemberChoreTodo(
         attributes: dict = {}
         if item.summary is not None and item.summary != attrs.get("summary"):
             attributes["summary"] = item.summary
-        if not _same_day(_chore_start(item.due), attrs.get("start")):
+        if not _same_day(_chore_start(item.due), _cached_start(attrs)):
             attributes["start"] = _chore_start(item.due)
         if (item.description or None) != (attrs.get("description") or None):
             attributes["description"] = item.description
@@ -505,8 +519,8 @@ class SkylightMemberChoreTodo(
                             auth_action="updating the chore",
                             api_message=f"Skylight rejected the chore update: {err}",
                         )
-            self._apply_to_snapshot(item.uid, attributes)
 
+        self._apply_to_snapshot(item.uid, attributes)
         await self._refresh_after_write()
 
     async def async_delete_todo_items(self, uids: list[str]) -> None:

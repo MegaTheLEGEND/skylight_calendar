@@ -313,8 +313,8 @@ create_chore:
     start:
       name: Date
       description: >-
-        Day the chore is due. Leave it out for an undated chore: it sits in the
-        assignee's task list without a date until one is set.
+        Day the chore is due. Leave it out for an undated chore: Skylight lists
+        it without a date until one is set.
       example: "2026-09-01"
       selector:
         date: {}

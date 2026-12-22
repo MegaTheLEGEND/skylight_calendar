@@ -335,13 +335,13 @@ def load_todo_methods(class_name, names):
     return list(nodes.values())
 
 
-def _load_same_day():
-    """The real ``_same_day`` from todo.py (the update handler compares against Skylight's current values)."""
+def _load_todo_helper(name):
+    """A real pure helper from todo.py (the update handler compares against Skylight's current values)."""
     tree = ast.parse((PKG / "todo.py").read_text(encoding="utf-8"))
-    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_same_day")
-    scope: dict = {}
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
+    scope: dict = {"Mapping": dict, "Any": object}
     exec(compile(ast.Module(body=[fn], type_ignores=[]), str(PKG / "todo.py"), "exec"), scope)  # noqa: S102
-    return scope["_same_day"]
+    return scope[name]
 
 
 def todo_scope():
@@ -350,7 +350,8 @@ def todo_scope():
         "raise_write_error": load_raise_write_error(),
         "_list_item_status": lambda status: "needs_action",
         "_chore_start": lambda due: due,
-        "_same_day": _load_same_day(),
+        "_same_day": _load_todo_helper("_same_day"),
+        "_cached_start": _load_todo_helper("_cached_start"),
         "_chore_is_complete": lambda attrs: attrs.get("status") == "complete",
         "split_chore_uid": _ChoreRef,
         "TodoItemStatus": NS(COMPLETED="completed", NEEDS_ACTION="needs_action"),

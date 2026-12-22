@@ -865,9 +865,9 @@ class SkylightAPI:
         ``reward_points`` and ``emoji_icon`` are deliberately absent because the
         app never sends them on create, and this payload is known-good as-is.
 
-        ``start=None`` creates an undated chore (Skylight's "task box"): verified
-        on the wire 2026-12-22 — the route answers 200 and the dated chores feed
-        returns the row with ``start: null``.
+        ``start=None`` creates an undated chore: verified on the wire 2026-12-22 —
+        the route answers 200 and the dated chores feed returns the row with
+        ``start: null``, with or without a renewal schedule.
         """
         body = {
             "start": start,

@@ -446,7 +446,7 @@ data:
 
 Names are matched against the frame's family members, ignoring case. A frame's category list also includes calendars such as `US Holidays`; those are rejected rather than silently used. An unknown name gets an error that lists the valid names.
 
-You can also add a chore to a family member's to-do list in Home Assistant. It's assigned to them, and its due date becomes the chore's day. An item added without a due date is an undated chore — it waits in their task list on the frame until a date is set, from the frame's app or by giving the item a due date in Home Assistant.
+You can also add a chore to a family member's to-do list in Home Assistant. It's assigned to them, and its due date becomes the chore's day. An item added without a due date is an undated chore — Skylight lists it without a date until one is set, from the Skylight app or by giving the item a due date in Home Assistant.
 
 ### Chores that repeat after completion
 
@@ -461,7 +461,7 @@ data:
   renewal_unit: day
 ```
 
-`start` optionally sets the first due date. Without it the chore is undated: it waits in the assignee's task list until a date is set. Don't combine renewal with `recurrence_set` or `recurring_until`.
+`start` optionally sets the first due date. Without it the chore is undated: Skylight lists it without a date until one is set. Don't combine renewal with `recurrence_set` or `recurring_until`.
 
 ### Changing a chore's reward or emoji
 
@@ -637,6 +637,7 @@ data:
 | Problem | What to check |
 |---|---|
 | **Skylight** isn't listed in **Add Integration** | Restart Home Assistant after installing, then refresh the browser page. For a manual install, check that `custom_components/skylight/manifest.json` is directly inside the configuration folder, with no extra folder level (see [Manual installation](#option-b-manual-installation)). |
+| A chore added to a list isn't shown yet | The list refreshes on its next poll, about ten seconds after a change. Wait for it rather than adding the chore again. |
 | "Wrong email or password" | Check that the same email and password sign you in to the Skylight app. If you've forgotten the password, reset it from Skylight's sign-in page. |
 | A calendar I disconnected (or renamed) still shows | A source calendar the frame no longer lists goes **unavailable** on the next poll and its entity is removed when the integration next reloads; a calendar that comes back reuses the same entity. A renamed calendar keeps its entity id and shows the new name after the next poll. |
 | Setup shows a link and asks for a code | Signing in directly didn't work (Skylight may have changed its page). Follow the steps on screen, and please [open an issue](https://github.com/MegaTheLEGEND/skylight_calendar/issues) with the warning from **Settings → System → Logs**. |
