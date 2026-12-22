@@ -103,10 +103,20 @@ def chore_row(cid="12345", start="2026-12-25", summary="Trash", description="old
             "relationships": {"category": {"data": {"id": category}}}}
 
 
+class _Coordinator(NS):
+    def __init__(self, rows):
+        super().__init__(data={"chores": {"data": rows}}, refreshed=0, requested=0)
+
+    async def async_refresh(self):
+        self.refreshed += 1
+
+    async def async_request_refresh(self):
+        self.requested += 1
+
+
 def entity(scope, rows):
     api = FakeApi()
-    coord = NS(data={"chores": {"data": rows}})
-    coord.async_request_refresh = lambda: asyncio.sleep(0)
+    coord = _Coordinator(rows)
     ent = scope["SkylightMemberChoreTodo"](coord, api, "111", "Kitchen", "777", "Devin")
     return ent, api
 
@@ -163,6 +173,25 @@ class UndatedChoreTests(unittest.IsolatedAsyncioTestCase):
         ent, api = entity(self.scope, [chore_row(start=None, description=None)])
         await ent.async_update_todo_item(_TodoItem(uid="12345", summary="Trash", status="needs_action", due=date(2026, 12, 30), description=None))
         self.assertEqual(api.updated[0].attributes, {"start": "2026-12-30"})
+
+    async def test_a_write_refreshes_the_coordinator_at_once_not_debounced(self):
+        # HA debounces async_request_refresh (~10 s): for that long HA's own view of the
+        # item and the attributes compared against are both the pre-write snapshot, so a
+        # change made in that window reads as "unchanged" and never reaches Skylight.
+        for rows, item in (
+            ([], _TodoItem(summary="Tidy", status="needs_action")),
+            ([chore_row()], _TodoItem(uid="12345", summary="Trash", status="needs_action", due=None, description="old")),
+        ):
+            with self.subTest(step="create" if not rows else "update"):
+                ent, _api = entity(self.scope, rows)
+                fn = ent.async_create_todo_item if not rows else ent.async_update_todo_item
+                await fn(item)
+                self.assertEqual((ent.coordinator.refreshed, ent.coordinator.requested), (1, 0))
+
+    async def test_delete_refreshes_the_coordinator_at_once(self):
+        ent, _api = entity(self.scope, [chore_row()])
+        await ent.async_delete_todo_items(["12345"])
+        self.assertEqual((ent.coordinator.refreshed, ent.coordinator.requested), (1, 0))
 
     async def test_clearing_the_description_clears_it_on_skylight(self):
         ent, api = entity(self.scope, [chore_row()])

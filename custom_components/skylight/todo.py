@@ -397,13 +397,25 @@ class SkylightMemberChoreTodo(
                 auth_action="adding the chore",
                 api_message=f"Skylight rejected the new chore: {err}",
             )
-        await self.coordinator.async_request_refresh()
+        await self._refresh_after_write()
 
     def _chore_attributes(self, uid: str) -> dict:
         for c in self._member_chores():
             if str(c.get("id")) == str(uid):
                 return c.get("attributes", {}) or {}
         return {}
+
+    async def _refresh_after_write(self) -> None:
+        """Refresh at once rather than through the debounced request.
+
+        Home Assistant batches ``async_request_refresh`` (10 s). For that long
+        its own view of the item — the one a later ``todo.update_item`` is merged
+        onto — and the chore attributes an update is compared against are both
+        the pre-write snapshot, so a change made inside the window reads as
+        "unchanged" and never reaches Skylight, and a renamed item is not even
+        findable by its new name yet.
+        """
+        await self.coordinator.async_refresh()
 
     async def async_update_todo_item(self, item: TodoItem) -> None:
         if not item.uid:
@@ -477,7 +489,7 @@ class SkylightMemberChoreTodo(
                             api_message=f"Skylight rejected the chore update: {err}",
                         )
 
-        await self.coordinator.async_request_refresh()
+        await self._refresh_after_write()
 
     async def async_delete_todo_items(self, uids: list[str]) -> None:
         try:
@@ -489,4 +501,4 @@ class SkylightMemberChoreTodo(
                 auth_action="deleting the chore",
                 api_message=f"Skylight rejected the chore delete: {err}",
             )
-        await self.coordinator.async_request_refresh()
+        await self._refresh_after_write()
