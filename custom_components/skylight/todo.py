@@ -405,17 +405,34 @@ class SkylightMemberChoreTodo(
                 return c.get("attributes", {}) or {}
         return {}
 
-    async def _refresh_after_write(self) -> None:
-        """Refresh at once rather than through the debounced request.
+    def _apply_to_snapshot(self, uid: str, attributes: dict | None, *, removed: bool = False) -> None:
+        """Fold a successful write into the coordinator's cached rows.
 
-        Home Assistant batches ``async_request_refresh`` (10 s). For that long
-        its own view of the item — the one a later ``todo.update_item`` is merged
-        onto — and the chore attributes an update is compared against are both
-        the pre-write snapshot, so a change made inside the window reads as
-        "unchanged" and never reaches Skylight, and a renamed item is not even
-        findable by its new name yet.
+        Home Assistant batches ``async_request_refresh`` (10 s) and Skylight's
+        chores feed can omit a row for several seconds after it is written, so a
+        poll right after a write is either stale or briefly wrong — and for that
+        long Home Assistant's own view of the item, which the next
+        ``todo.update_item`` is merged onto and which an update is compared
+        against, would not show the write: a cleared date read as "unchanged",
+        a renamed item was not findable by its new name. The cached view is
+        therefore updated here, and the poll reconciles it later.
         """
-        await self.coordinator.async_refresh()
+        raw = (self.coordinator.data or {}).get("chores")
+        rows = raw if isinstance(raw, list) else (raw.get("data") if isinstance(raw, dict) else None)
+        if not rows:
+            return
+        for index, row in enumerate(rows):
+            if isinstance(row, dict) and str(row.get("id")) == str(uid):
+                if removed:
+                    rows.pop(index)
+                elif attributes:
+                    row.setdefault("attributes", {}).update(attributes)
+                break
+        self.async_write_ha_state()
+
+    async def _refresh_after_write(self) -> None:
+        """Ask for the poll that reconciles the cached view with Skylight."""
+        await self.coordinator.async_request_refresh()
 
     async def async_update_todo_item(self, item: TodoItem) -> None:
         if not item.uid:
@@ -488,6 +505,7 @@ class SkylightMemberChoreTodo(
                             auth_action="updating the chore",
                             api_message=f"Skylight rejected the chore update: {err}",
                         )
+            self._apply_to_snapshot(item.uid, attributes)
 
         await self._refresh_after_write()
 
@@ -495,6 +513,7 @@ class SkylightMemberChoreTodo(
         try:
             for uid in uids:
                 await self._api.delete_chore(self._frame_id, split_chore_uid(uid).series)
+                self._apply_to_snapshot(uid, None, removed=True)
         except (SkylightAPIError, SkylightAuthError) as err:
             raise_write_error(
                 err,

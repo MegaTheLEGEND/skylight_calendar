@@ -107,18 +107,22 @@ class _Coordinator(NS):
     def __init__(self, rows):
         super().__init__(data={"chores": {"data": rows}}, refreshed=0, requested=0)
 
-    async def async_refresh(self):
-        self.refreshed += 1
-
-    async def async_request_refresh(self):
-        self.requested += 1
-
 
 def entity(scope, rows):
     api = FakeApi()
     coord = _Coordinator(rows)
+    coord.async_request_refresh = _fake_refresh
     ent = scope["SkylightMemberChoreTodo"](coord, api, "111", "Kitchen", "777", "Devin")
+    ent.async_write_ha_state = lambda: setattr(ent, "state_writes", getattr(ent, "state_writes", 0) + 1)
     return ent, api
+
+
+async def _fake_refresh():
+    return None
+
+
+def cached(ent):
+    return (ent.coordinator.data["chores"]["data"] or [{}])[0].get("attributes", {})
 
 
 class UndatedChoreTests(unittest.IsolatedAsyncioTestCase):
@@ -174,24 +178,29 @@ class UndatedChoreTests(unittest.IsolatedAsyncioTestCase):
         await ent.async_update_todo_item(_TodoItem(uid="12345", summary="Trash", status="needs_action", due=date(2026, 12, 30), description=None))
         self.assertEqual(api.updated[0].attributes, {"start": "2026-12-30"})
 
-    async def test_a_write_refreshes_the_coordinator_at_once_not_debounced(self):
-        # HA debounces async_request_refresh (~10 s): for that long HA's own view of the
-        # item and the attributes compared against are both the pre-write snapshot, so a
-        # change made in that window reads as "unchanged" and never reaches Skylight.
-        for rows, item in (
-            ([], _TodoItem(summary="Tidy", status="needs_action")),
-            ([chore_row()], _TodoItem(uid="12345", summary="Trash", status="needs_action", due=None, description="old")),
-        ):
-            with self.subTest(step="create" if not rows else "update"):
-                ent, _api = entity(self.scope, rows)
-                fn = ent.async_create_todo_item if not rows else ent.async_update_todo_item
-                await fn(item)
-                self.assertEqual((ent.coordinator.refreshed, ent.coordinator.requested), (1, 0))
+    async def test_a_write_is_folded_into_the_cached_view_before_the_poll(self):
+        # HA debounces the poll (10 s) and Skylight's feed can omit a just-written row
+        # for seconds, so the cached view — HA's own view of the list — must show the
+        # write at once, or the next update is merged onto and compared with the old row.
+        ent, api = entity(self.scope, [chore_row()])
+        await ent.async_update_todo_item(_TodoItem(uid="12345", summary="Trash", status="needs_action", due=None, description="old"))
+        self.assertIsNone(cached(ent)["start"])
+        self.assertEqual(ent.state_writes, 1)
+        self.assertEqual(ent.coordinator.requested, 0)  # the poll stays debounced
+        await ent.async_update_todo_item(_TodoItem(uid="12345", summary="Bins", status="needs_action", due=None, description=None))
+        self.assertEqual(api.updated[-1].attributes, {"summary": "Bins", "description": None})
+        self.assertEqual((cached(ent)["summary"], cached(ent)["description"]), ("Bins", None))
 
-    async def test_delete_refreshes_the_coordinator_at_once(self):
+    async def test_a_delete_leaves_the_cached_view_at_once(self):
         ent, _api = entity(self.scope, [chore_row()])
         await ent.async_delete_todo_items(["12345"])
-        self.assertEqual((ent.coordinator.refreshed, ent.coordinator.requested), (1, 0))
+        self.assertEqual(ent.coordinator.data["chores"]["data"], [])
+        self.assertEqual(ent.state_writes, 1)
+
+    async def test_a_cached_row_with_no_attributes_table_still_takes_the_write(self):
+        ent, _api = entity(self.scope, [{"id": "12345", "relationships": {"category": {"data": {"id": "777"}}}}])
+        await ent.async_update_todo_item(_TodoItem(uid="12345", summary="Bins", status="needs_action", due=None, description=None))
+        self.assertEqual(cached(ent)["summary"], "Bins")
 
     async def test_clearing_the_description_clears_it_on_skylight(self):
         ent, api = entity(self.scope, [chore_row()])
