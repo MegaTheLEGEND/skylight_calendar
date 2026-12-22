@@ -155,18 +155,27 @@ def _chore_is_complete(attrs: dict) -> bool:
     return bool(attrs.get("completed_on") or attrs.get("completed_at"))
 
 
-def _chore_start(due: date | datetime | None) -> str:
+def _chore_start(due: date | datetime | None) -> str | None:
     """Map a HA due date onto a chore's ``start``.
 
     Skylight chores are day-scoped, so a due *datetime* loses its time component.
-    An item with no due date lands on today, matching what the frame does when a
-    chore is added from its touchscreen.
+    An item with no due date is an undated chore: Skylight's create route takes
+    ``start: null`` for it and the dated chores feed returns it with ``start``
+    null (verified on the wire, 2026-12-22). ``None`` out therefore means "no
+    date", never "today".
     """
     if isinstance(due, datetime):
         return due.date().isoformat()
     if isinstance(due, date):
         return due.isoformat()
-    return dt_util.now().date().isoformat()
+    return None
+
+
+def _same_day(a: object, b: object) -> bool:
+    """Whether two chore ``start`` values name the same day (``None`` = undated)."""
+    left = str(a)[:10] if a else None
+    right = str(b)[:10] if b else None
+    return left == right
 
 
 class SkylightTodoList(CoordinatorEntity[SkylightListsCoordinator], TodoListEntity):
@@ -403,12 +412,17 @@ class SkylightMemberChoreTodo(
         chore_id, instance_date, instance_time = split_chore_uid(item.uid)
         attrs = self._chore_attributes(item.uid)
 
+        # HA merges an update onto the existing item and passes ``None`` for a
+        # field the call explicitly cleared (``todo.update_item`` with
+        # ``due_date: null`` / ``description: null``), so a field is sent only
+        # when it differs from what Skylight holds: that is what makes a clear a
+        # clear, and keeps a rename from re-sending the date it did not touch.
         attributes: dict = {}
-        if item.summary is not None:
+        if item.summary is not None and item.summary != attrs.get("summary"):
             attributes["summary"] = item.summary
-        if item.due is not None:
+        if not _same_day(_chore_start(item.due), attrs.get("start")):
             attributes["start"] = _chore_start(item.due)
-        if item.description is not None:
+        if (item.description or None) != (attrs.get("description") or None):
             attributes["description"] = item.description
         if attributes:
             try:

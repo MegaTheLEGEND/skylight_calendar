@@ -840,7 +840,7 @@ class SkylightAPI:
         self,
         frame_id: str,
         summary: str,
-        start: str,
+        start: str | None,
         category_ids: list[str],
         *,
         description: str | None = None,
@@ -864,6 +864,10 @@ class SkylightAPI:
         sent, nulls included. Don't add unobserved keys here: ``status``,
         ``reward_points`` and ``emoji_icon`` are deliberately absent because the
         app never sends them on create, and this payload is known-good as-is.
+
+        ``start=None`` creates an undated chore (Skylight's "task box"): verified
+        on the wire 2026-12-22 — the route answers 200 and the dated chores feed
+        returns the row with ``start: null``.
         """
         body = {
             "start": start,

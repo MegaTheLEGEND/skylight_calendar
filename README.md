@@ -137,7 +137,7 @@ Saving reloads the integration. Frame settings and connected-calendar lists are 
 | HA platform | Entities | Notes |
 |---|---|---|
 | `calendar` | One combined calendar, plus one per Skylight source calendar | Polls 14 days back to 60 days ahead; a calendar view outside that range is fetched from Skylight when you open it (and falls back to the polled events if that fetch fails). `calendar.get_events` works. Create events on the combined calendar; edit and delete them on any writable source calendar. |
-| `todo` | One per Skylight list (Grocery, To-Do, custom lists), plus one chore list per family member | Add, rename, complete and delete. A chore added to a person's list is assigned to them, and its due date sets the chore's day. |
+| `todo` | One per Skylight list (Grocery, To-Do, custom lists), plus one chore list per family member | Add, rename, complete and delete. A chore added to a person's list is assigned to them, and its due date sets the chore's day; added without one it is undated, and clearing the date later clears it on Skylight too. |
 | `sensor` | See [Sensors](#sensors) | Full details are in each sensor's attributes, for dashboards and automations. |
 | `switch` | Sleeping, sleep mode, night light, show captions, show heart, blur effect, start sound, side by side | Changes the frame directly. **Sleeping** is the app's "Sleep now" and wake; the rest are settings. |
 | `number` | Brightness (0–255), slideshow speed (0–240 s), night light brightness, sleep sound volume | Changes the frame directly. |
@@ -446,7 +446,7 @@ data:
 
 Names are matched against the frame's family members, ignoring case. A frame's category list also includes calendars such as `US Holidays`; those are rejected rather than silently used. An unknown name gets an error that lists the valid names.
 
-You can also add a chore to a family member's to-do list in Home Assistant. It's assigned to them, and its due date becomes the chore's day.
+You can also add a chore to a family member's to-do list in Home Assistant. It's assigned to them, and its due date becomes the chore's day. An item added without a due date is an undated chore — it waits in their task list on the frame until a date is set, from the frame's app or by giving the item a due date in Home Assistant.
 
 ### Chores that repeat after completion
 
@@ -461,7 +461,7 @@ data:
   renewal_unit: day
 ```
 
-`start` optionally sets the first due date; the default is today. Don't combine renewal with `recurrence_set` or `recurring_until`.
+`start` optionally sets the first due date. Without it the chore is undated: it waits in the assignee's task list until a date is set. Don't combine renewal with `recurrence_set` or `recurring_until`.
 
 ### Changing a chore's reward or emoji
 

@@ -706,7 +706,7 @@ async def _create_chore(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]
     await api.create_chores(
         frame_id,
         summary=data["summary"],
-        start=(start or dt_util.now().date()).isoformat(),
+        start=start.isoformat() if start else None,
         category_ids=category_ids,
         description=data.get("description"),
         start_time=data.get("start_time"),
