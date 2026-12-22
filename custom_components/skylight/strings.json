@@ -269,7 +269,7 @@
         },
         "start": {
           "name": "Date",
-          "description": "Day the chore is due. Defaults to today."
+          "description": "Day the chore is due. Leave it out for an undated chore: Skylight lists it without a date until one is set."
         },
         "start_time": {
           "name": "Time",

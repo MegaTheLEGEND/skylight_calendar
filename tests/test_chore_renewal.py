@@ -83,7 +83,7 @@ class RenewalTests(unittest.IsolatedAsyncioTestCase):
         self.scope, self.schema = load_schema("CREATE_CHORE_SCHEMA", {"_has_assignee", "_has_renewal_schedule"})
         self.base = {"summary": "Replace filter", "up_for_grabs": True}
 
-    async def test_legacy_create_preserves_native_defaults(self):
+    async def test_create_without_a_start_is_undated_and_keeps_native_defaults(self):
         api = api_client()
         await self.scope["_create_chore"](api, "111", self.schema(self.base))
         request = api._request.await_args
@@ -91,7 +91,9 @@ class RenewalTests(unittest.IsolatedAsyncioTestCase):
         body = request.kwargs["json_body"]
         self.assertIsNone(body["renewal_interval"])
         self.assertIsNone(body["renewal_unit"])
-        self.assertEqual(body["start"], "2025-01-01")
+        # no date given = an undated chore (the key is still sent: every key is, nulls included)
+        self.assertIn("start", body)
+        self.assertIsNone(body["start"])
         self.assertEqual(body["category_ids"], [])
         self.assertEqual(body["summary"], "Replace filter")
 

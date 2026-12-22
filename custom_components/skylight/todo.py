@@ -155,18 +155,32 @@ def _chore_is_complete(attrs: dict) -> bool:
     return bool(attrs.get("completed_on") or attrs.get("completed_at"))
 
 
-def _chore_start(due: date | datetime | None) -> str:
+def _chore_start(due: date | datetime | None) -> str | None:
     """Map a HA due date onto a chore's ``start``.
 
     Skylight chores are day-scoped, so a due *datetime* loses its time component.
-    An item with no due date lands on today, matching what the frame does when a
-    chore is added from its touchscreen.
+    An item with no due date is an undated chore: Skylight's create route takes
+    ``start: null`` for it and the dated chores feed returns it with ``start``
+    null (verified on the wire, 2026-12-22). ``None`` out therefore means "no
+    date", never "today".
     """
     if isinstance(due, datetime):
         return due.date().isoformat()
     if isinstance(due, date):
         return due.isoformat()
-    return dt_util.now().date().isoformat()
+    return None
+
+
+def _cached_start(attrs: Mapping[str, Any]) -> object:
+    """The day the item's due date is rendered from — the same chain ``todo_items`` uses."""
+    return attrs.get("start") or attrs.get("date") or attrs.get("due_date")
+
+
+def _same_day(a: object, b: object) -> bool:
+    """Whether two chore ``start`` values name the same day (``None`` = undated)."""
+    left = str(a)[:10] if a else None
+    right = str(b)[:10] if b else None
+    return left == right
 
 
 class SkylightTodoList(CoordinatorEntity[SkylightListsCoordinator], TodoListEntity):
@@ -388,13 +402,51 @@ class SkylightMemberChoreTodo(
                 auth_action="adding the chore",
                 api_message=f"Skylight rejected the new chore: {err}",
             )
-        await self.coordinator.async_request_refresh()
+        await self._refresh_after_write()
 
     def _chore_attributes(self, uid: str) -> dict:
         for c in self._member_chores():
             if str(c.get("id")) == str(uid):
                 return c.get("attributes", {}) or {}
         return {}
+
+    def _apply_to_snapshot(self, uid: str, attributes: dict | None, *, removed: bool = False) -> None:
+        """Fold a successful write into the coordinator's cached rows.
+
+        Home Assistant batches ``async_request_refresh`` (10 s) and Skylight's
+        chores feed can omit a row for several seconds after it is written, so a
+        poll right after a write is either stale or briefly wrong — and for that
+        long Home Assistant's own view of the item, which the next
+        ``todo.update_item`` is merged onto and which an update is compared
+        against, would not show the write: a cleared date read as "unchanged",
+        a renamed item was not findable by its new name. The cached view is
+        therefore updated here, and the poll reconciles it later.
+        """
+        raw = (self.coordinator.data or {}).get("chores")
+        rows = raw if isinstance(raw, list) else (raw.get("data") if isinstance(raw, dict) else None)
+        if not rows:
+            return
+        series = split_chore_uid(uid).series
+        for index in range(len(rows) - 1, -1, -1):
+            row = rows[index]
+            if not isinstance(row, dict):
+                continue
+            row_id = str(row.get("id"))
+            if row_id != str(uid) and not (removed and (row_id == series or row_id.startswith(series + "-"))):
+                continue
+            if removed:
+                rows.pop(index)
+            elif attributes:
+                attrs = row.get("attributes")
+                attrs = attrs if isinstance(attrs, dict) else {}
+                attrs.update(attributes)
+                row["attributes"] = attrs
+                break
+        self.async_write_ha_state()
+
+    async def _refresh_after_write(self) -> None:
+        """Ask for the poll that reconciles the cached view with Skylight."""
+        await self.coordinator.async_request_refresh()
 
     async def async_update_todo_item(self, item: TodoItem) -> None:
         if not item.uid:
@@ -403,12 +455,17 @@ class SkylightMemberChoreTodo(
         chore_id, instance_date, instance_time = split_chore_uid(item.uid)
         attrs = self._chore_attributes(item.uid)
 
+        # HA merges an update onto the existing item and passes ``None`` for a
+        # field the call explicitly cleared (``todo.update_item`` with
+        # ``due_date: null`` / ``description: null``), so a field is sent only
+        # when it differs from what Skylight holds: that is what makes a clear a
+        # clear, and keeps a rename from re-sending the date it did not touch.
         attributes: dict = {}
-        if item.summary is not None:
+        if item.summary is not None and item.summary != attrs.get("summary"):
             attributes["summary"] = item.summary
-        if item.due is not None:
+        if not _same_day(_chore_start(item.due), _cached_start(attrs)):
             attributes["start"] = _chore_start(item.due)
-        if item.description is not None:
+        if (item.description or None) != (attrs.get("description") or None):
             attributes["description"] = item.description
         if attributes:
             try:
@@ -463,16 +520,18 @@ class SkylightMemberChoreTodo(
                             api_message=f"Skylight rejected the chore update: {err}",
                         )
 
-        await self.coordinator.async_request_refresh()
+        self._apply_to_snapshot(item.uid, attributes)
+        await self._refresh_after_write()
 
     async def async_delete_todo_items(self, uids: list[str]) -> None:
         try:
             for uid in uids:
                 await self._api.delete_chore(self._frame_id, split_chore_uid(uid).series)
+                self._apply_to_snapshot(uid, None, removed=True)
         except (SkylightAPIError, SkylightAuthError) as err:
             raise_write_error(
                 err,
                 auth_action="deleting the chore",
                 api_message=f"Skylight rejected the chore delete: {err}",
             )
-        await self.coordinator.async_request_refresh()
+        await self._refresh_after_write()

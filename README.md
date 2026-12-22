@@ -137,7 +137,7 @@ Saving reloads the integration. Frame settings and connected-calendar lists are 
 | HA platform | Entities | Notes |
 |---|---|---|
 | `calendar` | One combined calendar, plus one per Skylight source calendar | Polls 14 days back to 60 days ahead; a calendar view outside that range is fetched from Skylight when you open it (and falls back to the polled events if that fetch fails). `calendar.get_events` works. Create events on the combined calendar; edit and delete them on any writable source calendar. |
-| `todo` | One per Skylight list (Grocery, To-Do, custom lists), plus one chore list per family member | Add, rename, complete and delete. A chore added to a person's list is assigned to them, and its due date sets the chore's day. |
+| `todo` | One per Skylight list (Grocery, To-Do, custom lists), plus one chore list per family member | Add, rename, complete and delete. A chore added to a person's list is assigned to them, and its due date sets the chore's day; added without one it is undated, and clearing the date later clears it on Skylight too. |
 | `sensor` | See [Sensors](#sensors) | Full details are in each sensor's attributes, for dashboards and automations. |
 | `switch` | Sleeping, sleep mode, night light, show captions, show heart, blur effect, start sound, side by side | Changes the frame directly. **Sleeping** is the app's "Sleep now" and wake; the rest are settings. |
 | `number` | Brightness (0–255), slideshow speed (0–240 s), night light brightness, sleep sound volume | Changes the frame directly. |
@@ -446,7 +446,7 @@ data:
 
 Names are matched against the frame's family members, ignoring case. A frame's category list also includes calendars such as `US Holidays`; those are rejected rather than silently used. An unknown name gets an error that lists the valid names.
 
-You can also add a chore to a family member's to-do list in Home Assistant. It's assigned to them, and its due date becomes the chore's day.
+You can also add a chore to a family member's to-do list in Home Assistant. It's assigned to them, and its due date becomes the chore's day. An item added without a due date is an undated chore — Skylight lists it without a date until one is set, from the Skylight app or by giving the item a due date in Home Assistant.
 
 ### Chores that repeat after completion
 
@@ -461,7 +461,7 @@ data:
   renewal_unit: day
 ```
 
-`start` optionally sets the first due date; the default is today. Don't combine renewal with `recurrence_set` or `recurring_until`.
+`start` optionally sets the first due date. Without it the chore is undated: Skylight lists it without a date until one is set. Don't combine renewal with `recurrence_set` or `recurring_until`.
 
 ### Changing a chore's reward or emoji
 
@@ -637,6 +637,7 @@ data:
 | Problem | What to check |
 |---|---|
 | **Skylight** isn't listed in **Add Integration** | Restart Home Assistant after installing, then refresh the browser page. For a manual install, check that `custom_components/skylight/manifest.json` is directly inside the configuration folder, with no extra folder level (see [Manual installation](#option-b-manual-installation)). |
+| A chore added to a list isn't shown yet | The list refreshes on its next poll, about ten seconds after a change. Wait for it rather than adding the chore again. |
 | "Wrong email or password" | Check that the same email and password sign you in to the Skylight app. If you've forgotten the password, reset it from Skylight's sign-in page. |
 | A calendar I disconnected (or renamed) still shows | A source calendar the frame no longer lists goes **unavailable** on the next poll and its entity is removed when the integration next reloads; a calendar that comes back reuses the same entity. A renamed calendar keeps its entity id and shows the new name after the next poll. |
 | Setup shows a link and asks for a code | Signing in directly didn't work (Skylight may have changed its page). Follow the steps on screen, and please [open an issue](https://github.com/MegaTheLEGEND/skylight_calendar/issues) with the warning from **Settings → System → Logs**. |
