@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -290,6 +291,13 @@ class _SkylightCalendarBase(
             model="Calendar Frame",
         )
 
+    def _row_or_shape_repeating(self, uid: str) -> bool | None:
+        """The row's own answer; for a row the poll has not seen, the uid's shape."""
+        repeating = _row_repeating((self.coordinator.data or {}).get("events"), uid)
+        if repeating is None and _occurrence_shaped(uid):
+            return True
+        return repeating
+
     def _source_filter(self) -> str | None:
         return None
 
@@ -413,7 +421,7 @@ class _SkylightCalendarBase(
         recurrence_id: str | None = None,
         recurrence_range: str | None = None,
     ) -> None:
-        repeating = _row_repeating((self.coordinator.data or {}).get("events"), uid)
+        repeating = self._row_or_shape_repeating(uid)
         if repeating is None:
             repeating = bool(event.get("rrule"))
         _recurring_write_policy(recurrence_id, recurrence_range, repeating)
@@ -439,8 +447,7 @@ class _SkylightCalendarBase(
         recurrence_id: str | None = None,
         recurrence_range: str | None = None,
     ) -> None:
-        repeating = _row_repeating((self.coordinator.data or {}).get("events"), uid)
-        _recurring_write_policy(recurrence_id, recurrence_range, repeating)
+        _recurring_write_policy(recurrence_id, recurrence_range, self._row_or_shape_repeating(uid))
         try:
             await self.coordinator.api.delete_calendar_event(self._frame_id, uid)
         except (SkylightAPIError, SkylightAuthError) as err:
@@ -470,9 +477,10 @@ def _row_repeating(raw_events: Mapping[str, Any] | None, uid: str) -> bool | Non
     HA's calendar sends a recurrence_id and a range for a repeating event, but
     a websocket client can send the uid alone (#81 — that deleted a whole
     series in 3.5.0). ``None`` when no polled row carries the uid (outside the
-    window); the caller then falls back to what the client sent.
+    window, or before the first poll); the caller then decides by
+    :func:`_occurrence_shaped` and by what the client sent.
     """
-    if not isinstance(raw_events, dict):
+    if uid is None or not isinstance(raw_events, dict):
         return None
     for ev in raw_events.get("data") or []:
         if not isinstance(ev, dict) or str(ev.get("id")) != str(uid):
@@ -480,6 +488,21 @@ def _row_repeating(raw_events: Mapping[str, Any] | None, uid: str) -> bool | Non
         attrs = ev.get("attributes") or {}
         return attrs.get("recurring") is True or bool(attrs.get("rrule"))
     return None
+
+
+def _occurrence_shaped(uid: str) -> bool:
+    """Whether ``uid`` has the shape of one occurrence of a repeating event.
+
+    Wire-proven 2026-12-15: Skylight lists every occurrence of a repeating
+    event under ``<series id>-<start epoch>`` and gives a one-off event a bare
+    numeric id, so a uid of that shape addresses a repeating event even when
+    the row itself is outside the polled window. Treating it as repeating can
+    only over-refuse — the safe side of this policy.
+    """
+    return bool(_OCCURRENCE_UID_RE.fullmatch(str(uid)))
+
+
+_OCCURRENCE_UID_RE = re.compile(r"\d+-\d+")
 
 
 def _recurring_write_policy(

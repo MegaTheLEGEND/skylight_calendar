@@ -149,6 +149,7 @@ class CalendarWriteErrorTests(unittest.TestCase):
     def _entity(self, error):
         api = FakeAPI(error)
         return NS(coordinator=NS(api=api, async_request_refresh=_noop, data={}),
+                  _row_or_shape_repeating=lambda uid: None,  # the refusal path is exercised in test_calendar_write_policy
                   _frame_id="f1", _timezone=lambda: "America/Chicago")
 
     def test_create_auth_error(self):

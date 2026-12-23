@@ -88,8 +88,6 @@ class UnidentifiedEventMergeTests(unittest.TestCase):
         self.assertEqual([e.summary for e in merged], ["Same uid, cached copy"])
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 # wire shapes: one row per occurrence; a repeating row carries recurring/rrule (#81)
@@ -115,12 +113,12 @@ class RecurringWritePolicyTests(unittest.TestCase):
         )
 
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in {"_recurring_write_policy", "_row_repeating", "_to_skylight_fields", "_wire_datetime", "_localize"}]
+        nodes = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name in {"_recurring_write_policy", "_row_repeating", "_occurrence_shaped", "_to_skylight_fields", "_wire_datetime", "_localize"}) or (isinstance(n, ast.Assign) and any(isinstance(tg, ast.Name) and tg.id == "_OCCURRENCE_UID_RE" for tg in n.targets))]
         for cls in tree.body:
             if isinstance(cls, ast.ClassDef) and cls.name == "_SkylightCalendarBase":
-                nodes += [m for m in cls.body if isinstance(m, ast.AsyncFunctionDef) and m.name in {"async_update_event", "async_delete_event"}]
+                nodes += [m for m in cls.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef)) and m.name in {"async_update_event", "async_delete_event", "_row_or_shape_repeating"}]
         future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
-        scope = {"date": date, "datetime": datetime, "Mapping": dict, "Any": object, "HomeAssistantError": HomeAssistantError,
+        scope = {"date": date, "datetime": datetime, "Mapping": dict, "Any": object, "HomeAssistantError": HomeAssistantError, "re": __import__("re"),
                  "SkylightAPIError": SkylightAPIError, "SkylightAuthError": SkylightAuthError,
                  "raise_write_error": load_raise_write_error(HomeAssistantError),
                  "dt_util": NS(as_local=lambda v: v.replace(tzinfo=CHICAGO) if v.tzinfo is None else v)}
@@ -139,6 +137,8 @@ class RecurringWritePolicyTests(unittest.TestCase):
 
         self.entity = NS(_frame_id="111", _timezone=lambda: "America/Chicago",
                          coordinator=NS(api=NS(update_calendar_event=update, delete_calendar_event=delete), async_request_refresh=refresh, data={}))
+        # the base's row-or-shape lookup is a method; bind it to the namespace entity
+        self.entity._row_or_shape_repeating = lambda uid: scope["_row_or_shape_repeating"](self.entity, uid)
 
     def rows(self, *rows):
         self.entity.coordinator.data = {"events": {"data": list(rows)}}
@@ -228,14 +228,43 @@ class RecurringWritePolicyTests(unittest.TestCase):
             asyncio.run(self.scope["async_update_event"](self.entity, "99999-1797951600", {"summary": "x", "rrule": ["RRULE:FREQ=DAILY"]}))
         self.assertEqual(self.calls, [])
 
-    def test_an_unknown_uid_with_no_evidence_writes_as_before(self):
+    def test_an_unknown_plain_uid_with_no_evidence_writes_as_before(self):
+        # a bare id is a one-off event by the wire's own convention; nothing says repeating
         self.rows(PLAIN)
         asyncio.run(self.scope["async_update_event"](self.entity, "99999", {"summary": "x"}))
         asyncio.run(self.scope["async_delete_event"](self.entity, "99999"))
         self.assertEqual([c[0] for c in self.calls], ["update", "refresh", "delete", "refresh"])
 
+    def test_an_occurrence_shaped_uid_outside_the_window_is_refused(self):
+        # the row is not polled (the calendar polls two weeks back to two months ahead);
+        # the uid's shape <series>-<epoch> is what Skylight gives occurrences of a repeating event
+        self.rows(PLAIN)
+        for call in (lambda: self.scope["async_delete_event"](self.entity, "99999-1797951600"),
+                     lambda: self.scope["async_update_event"](self.entity, "99999-1797951600", {"summary": "x"})):
+            with self.assertRaises(HomeAssistantError) as ctx:
+                asyncio.run(call())
+            self.assertIn("whole", str(ctx.exception))
+        self.assertEqual(self.calls, [])
+
+    def test_no_polled_rows_at_all_still_refuses_an_occurrence_shaped_uid(self):
+        self.entity.coordinator.data = None
+        with self.assertRaises(HomeAssistantError):
+            asyncio.run(self.scope["async_delete_event"](self.entity, "12345-1797951600"))
+        self.assertEqual(self.calls, [])
+
+    def test_the_shape_helper(self):
+        f = self.scope["_occurrence_shaped"]
+        self.assertTrue(f("12345-1797951600"))
+        self.assertTrue(f("15852135990-1797951600"))
+        self.assertFalse(f("12345"))
+        self.assertFalse(f("abc-123"))
+        self.assertFalse(f("123-abc"))
+        self.assertFalse(f("123-456-789"))  # a chore-style occurrence id is not a calendar uid
+        self.assertFalse(f(""))
+        self.assertFalse(f(None))
+
     def test_the_row_lookup(self):
-        rows = {"data": [REPEATING, PLAIN, {"id": "777", "attributes": {"recurring": False, "rrule": ["RRULE:FREQ=DAILY"]}}, {"id": 888, "attributes": {}}]}
+        rows = {"data": [REPEATING, PLAIN, {"id": "777", "attributes": {"recurring": False, "rrule": ["RRULE:FREQ=DAILY"]}}, {"id": 888, "attributes": {}}, {"id": None, "attributes": {"recurring": True}}]}
         f = self.scope["_row_repeating"]
         self.assertIs(f(rows, "12345-1797951600"), True)
         self.assertIs(f(rows, "12345"), False)
@@ -244,6 +273,13 @@ class RecurringWritePolicyTests(unittest.TestCase):
         self.assertIs(f(rows, "nope"), None)
         self.assertIs(f(None, "12345"), None)
         self.assertIs(f({}, "12345"), None)
+        self.assertIs(f(rows, None), None)
+        # order-flipped: a plain row whose id is a prefix of the uid comes first (mutant S3b)
+        self.rows(PLAIN, REPEATING)
+        self.assertIs(f({"data": [PLAIN, REPEATING]}, "12345-1797951600"), True)
+        with self.assertRaises(HomeAssistantError):
+            asyncio.run(self.scope["async_delete_event"](self.entity, "12345-1797951600"))
+        self.assertEqual(self.calls, [])
 
     def test_the_refusal_names_no_body_or_id(self):
         import asyncio
@@ -270,3 +306,7 @@ class UnkeyedTextTests(unittest.TestCase):
 
         merged = asyncio.run(entity._with_live_events(list(cached), datetime(2030, 10, 1), datetime(2030, 11, 1)))
         self.assertEqual(sorted(e.description for e in merged), ["cached copy", "live copy"])
+
+
+if __name__ == "__main__":
+    unittest.main()
