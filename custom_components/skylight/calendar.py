@@ -413,7 +413,10 @@ class _SkylightCalendarBase(
         recurrence_id: str | None = None,
         recurrence_range: str | None = None,
     ) -> None:
-        _recurring_write_policy(recurrence_id, recurrence_range)
+        repeating = _row_repeating((self.coordinator.data or {}).get("events"), uid)
+        if repeating is None:
+            repeating = bool(event.get("rrule"))
+        _recurring_write_policy(recurrence_id, recurrence_range, repeating)
         attributes = _to_skylight_fields(event)
         if not attributes:
             return
@@ -436,7 +439,8 @@ class _SkylightCalendarBase(
         recurrence_id: str | None = None,
         recurrence_range: str | None = None,
     ) -> None:
-        _recurring_write_policy(recurrence_id, recurrence_range)
+        repeating = _row_repeating((self.coordinator.data or {}).get("events"), uid)
+        _recurring_write_policy(recurrence_id, recurrence_range, repeating)
         try:
             await self.coordinator.api.delete_calendar_event(self._frame_id, uid)
         except (SkylightAPIError, SkylightAuthError) as err:
@@ -459,7 +463,28 @@ def _unkeyed(ev: CalendarEvent) -> tuple:
     )
 
 
-def _recurring_write_policy(recurrence_id: str | None, recurrence_range: str | None) -> None:
+def _row_repeating(raw_events: Mapping[str, Any] | None, uid: str) -> bool | None:
+    """Whether the event row ``uid`` addresses is part of a repeating event.
+
+    Reads the row itself, because the client cannot be relied on to say so:
+    HA's calendar sends a recurrence_id and a range for a repeating event, but
+    a websocket client can send the uid alone (#81 — that deleted a whole
+    series in 3.5.0). ``None`` when no polled row carries the uid (outside the
+    window); the caller then falls back to what the client sent.
+    """
+    if not isinstance(raw_events, dict):
+        return None
+    for ev in raw_events.get("data") or []:
+        if not isinstance(ev, dict) or str(ev.get("id")) != str(uid):
+            continue
+        attrs = ev.get("attributes") or {}
+        return attrs.get("recurring") is True or bool(attrs.get("rrule"))
+    return None
+
+
+def _recurring_write_policy(
+    recurrence_id: str | None, recurrence_range: str | None, repeating: bool | None = None
+) -> None:
     """A repeating event can only be written as a whole.
 
     Wire-proven 2026-12-15: Skylight returns every occurrence of a repeating
@@ -474,10 +499,15 @@ def _recurring_write_policy(recurrence_id: str | None, recurrence_range: str | N
     has no recurrence_id and writes unchanged. ``ALL`` is honoured for
     websocket clients that send it explicitly (it is what the API does); HA's
     own dialog never does.
+
+    ``repeating`` is what the ROW says (see :func:`_row_repeating`): when the
+    row is repeating the write is refused whatever the client sent, so a bare
+    uid cannot change a series by accident. When the row is unknown (``None``),
+    only the client's own words remain to go by.
     """
     if recurrence_range == "ALL":
         return
-    if recurrence_range or recurrence_id:
+    if repeating is True or recurrence_range or recurrence_id:
         raise HomeAssistantError(
             "Skylight changes a repeating event as a whole, so Home Assistant can't "
             "change just this occurrence or just the future ones. To change the "

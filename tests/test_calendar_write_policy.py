@@ -1,6 +1,7 @@
 """F8 — naive-datetime write policy and the uid-None duplicate merge in live reads."""
 from __future__ import annotations
 
+import asyncio
 import unittest
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace as NS
@@ -91,6 +92,11 @@ if __name__ == "__main__":
     unittest.main()
 
 
+# wire shapes: one row per occurrence; a repeating row carries recurring/rrule (#81)
+REPEATING = {"id": "12345-1797951600", "attributes": {"summary": "Book club", "recurring": True, "rrule": ["RRULE:FREQ=WEEKLY;BYDAY=WE"], "starts_at": "2026-12-23T19:30:00.000-06:00", "ends_at": "2026-12-23T20:30:00.000-06:00"}}
+PLAIN = {"id": "12345", "attributes": {"summary": "Dentist", "recurring": False, "starts_at": "2026-12-23T09:00:00.000-06:00", "ends_at": "2026-12-23T10:00:00.000-06:00"}}
+
+
 class RecurringWritePolicyTests(unittest.TestCase):
     """L9 (Devin, 2026-12-15): rows of a repeating event carry a recurrence_id, so HA's calendar marks them
     as repeating and asks before an edit or delete. The stock dialog offers only "Only this event"
@@ -109,7 +115,7 @@ class RecurringWritePolicyTests(unittest.TestCase):
         )
 
         tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
-        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in {"_recurring_write_policy", "_to_skylight_fields", "_wire_datetime", "_localize"}]
+        nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in {"_recurring_write_policy", "_row_repeating", "_to_skylight_fields", "_wire_datetime", "_localize"}]
         for cls in tree.body:
             if isinstance(cls, ast.ClassDef) and cls.name == "_SkylightCalendarBase":
                 nodes += [m for m in cls.body if isinstance(m, ast.AsyncFunctionDef) and m.name in {"async_update_event", "async_delete_event"}]
@@ -132,7 +138,11 @@ class RecurringWritePolicyTests(unittest.TestCase):
             self.calls.append(("refresh",))
 
         self.entity = NS(_frame_id="111", _timezone=lambda: "America/Chicago",
-                         coordinator=NS(api=NS(update_calendar_event=update, delete_calendar_event=delete), async_request_refresh=refresh))
+                         coordinator=NS(api=NS(update_calendar_event=update, delete_calendar_event=delete), async_request_refresh=refresh, data={}))
+
+    def rows(self, *rows):
+        self.entity.coordinator.data = {"events": {"data": list(rows)}}
+
 
     def test_all_events_is_honoured_on_both_paths(self):
         # not reachable from HA's stock dialog; kept for websocket clients that send it:
@@ -190,6 +200,50 @@ class RecurringWritePolicyTests(unittest.TestCase):
         asyncio.run(self.scope["async_update_event"](self.entity, "12345", {"summary": "x"}))
         asyncio.run(self.scope["async_delete_event"](self.entity, "12345"))
         self.assertEqual([c[0] for c in self.calls], ["update", "refresh", "delete", "refresh"])
+
+    # ── #81: the row decides, not the client ──────────────────────────────────────
+    def test_a_websocket_delete_with_only_a_uid_on_a_repeating_row_is_refused(self):
+        # the exact command that deleted a whole series from 3.5.0: no recurrence_range, no recurrence_id
+        self.rows(REPEATING, PLAIN)
+        with self.assertRaises(HomeAssistantError) as ctx:
+            asyncio.run(self.scope["async_delete_event"](self.entity, "12345-1797951600"))
+        self.assertIn("whole", str(ctx.exception))
+        self.assertEqual(self.calls, [])
+
+    def test_a_websocket_update_with_only_a_uid_on_a_repeating_row_is_refused(self):
+        self.rows(REPEATING, PLAIN)
+        with self.assertRaises(HomeAssistantError):
+            asyncio.run(self.scope["async_update_event"](self.entity, "12345-1797951600", {"summary": "x"}))
+        self.assertEqual(self.calls, [])
+
+    def test_a_websocket_delete_with_only_a_uid_on_a_plain_row_still_writes(self):
+        self.rows(REPEATING, PLAIN)
+        asyncio.run(self.scope["async_delete_event"](self.entity, "12345"))
+        self.assertEqual([c[0] for c in self.calls], ["delete", "refresh"])
+
+    def test_an_unknown_uid_with_an_rrule_in_the_event_object_is_refused(self):
+        # a row outside the polled window: the event object the client sends is the only evidence
+        self.rows(PLAIN)
+        with self.assertRaises(HomeAssistantError):
+            asyncio.run(self.scope["async_update_event"](self.entity, "99999-1797951600", {"summary": "x", "rrule": ["RRULE:FREQ=DAILY"]}))
+        self.assertEqual(self.calls, [])
+
+    def test_an_unknown_uid_with_no_evidence_writes_as_before(self):
+        self.rows(PLAIN)
+        asyncio.run(self.scope["async_update_event"](self.entity, "99999", {"summary": "x"}))
+        asyncio.run(self.scope["async_delete_event"](self.entity, "99999"))
+        self.assertEqual([c[0] for c in self.calls], ["update", "refresh", "delete", "refresh"])
+
+    def test_the_row_lookup(self):
+        rows = {"data": [REPEATING, PLAIN, {"id": "777", "attributes": {"recurring": False, "rrule": ["RRULE:FREQ=DAILY"]}}, {"id": 888, "attributes": {}}]}
+        f = self.scope["_row_repeating"]
+        self.assertIs(f(rows, "12345-1797951600"), True)
+        self.assertIs(f(rows, "12345"), False)
+        self.assertIs(f(rows, "777"), True)  # an rrule alone marks a repeating row
+        self.assertIs(f(rows, "888"), False)
+        self.assertIs(f(rows, "nope"), None)
+        self.assertIs(f(None, "12345"), None)
+        self.assertIs(f({}, "12345"), None)
 
     def test_the_refusal_names_no_body_or_id(self):
         import asyncio

@@ -134,6 +134,7 @@ def load_calendar_write_methods():
         "SkylightAPIError": SkylightAPIError, "SkylightAuthError": SkylightAuthError,
         "raise_write_error": load_raise_write_error(),
         "_recurring_write_policy": lambda *a, **k: None,
+        "_row_repeating": lambda raw, uid: None,  # the row lookup is exercised in test_calendar_write_policy
         "_to_skylight_fields": lambda data: {
             "starts_at": "2026-12-04", "ends_at": "2026-12-05", "all_day": True,
         },
@@ -147,7 +148,7 @@ class CalendarWriteErrorTests(unittest.TestCase):
 
     def _entity(self, error):
         api = FakeAPI(error)
-        return NS(coordinator=NS(api=api, async_request_refresh=_noop),
+        return NS(coordinator=NS(api=api, async_request_refresh=_noop, data={}),
                   _frame_id="f1", _timezone=lambda: "America/Chicago")
 
     def test_create_auth_error(self):
