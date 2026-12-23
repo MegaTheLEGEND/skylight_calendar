@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -290,6 +291,13 @@ class _SkylightCalendarBase(
             model="Calendar Frame",
         )
 
+    def _row_or_shape_repeating(self, uid: str) -> bool | None:
+        """The row's own answer; for a row the poll has not seen, the uid's shape."""
+        repeating = _row_repeating((self.coordinator.data or {}).get("events"), uid)
+        if repeating is None and _occurrence_shaped(uid):
+            return True
+        return repeating
+
     def _source_filter(self) -> str | None:
         return None
 
@@ -413,7 +421,10 @@ class _SkylightCalendarBase(
         recurrence_id: str | None = None,
         recurrence_range: str | None = None,
     ) -> None:
-        _recurring_write_policy(recurrence_id, recurrence_range)
+        repeating = self._row_or_shape_repeating(uid)
+        if repeating is None:
+            repeating = bool(event.get("rrule"))
+        _recurring_write_policy(recurrence_id, recurrence_range, repeating)
         attributes = _to_skylight_fields(event)
         if not attributes:
             return
@@ -436,7 +447,7 @@ class _SkylightCalendarBase(
         recurrence_id: str | None = None,
         recurrence_range: str | None = None,
     ) -> None:
-        _recurring_write_policy(recurrence_id, recurrence_range)
+        _recurring_write_policy(recurrence_id, recurrence_range, self._row_or_shape_repeating(uid))
         try:
             await self.coordinator.api.delete_calendar_event(self._frame_id, uid)
         except (SkylightAPIError, SkylightAuthError) as err:
@@ -459,7 +470,55 @@ def _unkeyed(ev: CalendarEvent) -> tuple:
     )
 
 
-def _recurring_write_policy(recurrence_id: str | None, recurrence_range: str | None) -> None:
+def _row_repeating(raw_events: Mapping[str, Any] | None, uid: str) -> bool | None:
+    """Whether the event ``uid`` addresses is part of a repeating event.
+
+    Reads the rows themselves, because the client cannot be relied on to say
+    so: HA's calendar sends a recurrence_id and a range for a repeating event,
+    but a websocket client can send the uid alone (#81 — that deleted a whole
+    series in 3.5.0). A row carrying the uid answers directly. A bare uid that
+    no row carries is answered by its occurrences: record ids are unique, so a
+    bare id that prefixes a polled occurrence id (``<uid>-<epoch>``) is that
+    series' id. ``None`` when the polled rows say nothing (outside the window,
+    or before the first poll); the caller then decides by
+    :func:`_occurrence_shaped` and by what the client sent.
+    """
+    if uid is None or not isinstance(raw_events, dict):
+        return None
+    rows = [ev for ev in raw_events.get("data") or [] if isinstance(ev, dict)]
+    uid = str(uid)
+    for ev in rows:
+        if str(ev.get("id")) == uid:
+            return _flags_repeating(ev)
+    prefix = uid + "-"
+    if uid.isdigit() and any(str(ev.get("id")).startswith(prefix) and _flags_repeating(ev) for ev in rows):
+        return True
+    return None
+
+
+def _flags_repeating(ev: Mapping[str, Any]) -> bool:
+    attrs = ev.get("attributes") or {}
+    return attrs.get("recurring") is True or bool(attrs.get("rrule"))
+
+
+def _occurrence_shaped(uid: str) -> bool:
+    """Whether ``uid`` has the shape of one occurrence of a repeating event.
+
+    Wire-proven 2026-12-15: Skylight lists every occurrence of a repeating
+    event under ``<series id>-<start epoch>`` and gives a one-off event a bare
+    numeric id, so a uid of that shape addresses a repeating event even when
+    the row itself is outside the polled window. Treating it as repeating can
+    only over-refuse — the safe side of this policy.
+    """
+    return bool(_OCCURRENCE_UID_RE.fullmatch(str(uid)))
+
+
+_OCCURRENCE_UID_RE = re.compile(r"\d+-\d+")
+
+
+def _recurring_write_policy(
+    recurrence_id: str | None, recurrence_range: str | None, repeating: bool | None = None
+) -> None:
     """A repeating event can only be written as a whole.
 
     Wire-proven 2026-12-15: Skylight returns every occurrence of a repeating
@@ -474,10 +533,18 @@ def _recurring_write_policy(recurrence_id: str | None, recurrence_range: str | N
     has no recurrence_id and writes unchanged. ``ALL`` is honoured for
     websocket clients that send it explicitly (it is what the API does); HA's
     own dialog never does.
+
+    ``repeating`` is what the ROWS say (see :func:`_row_repeating`): when the
+    event is repeating the write is refused whatever the client sent, so a
+    bare occurrence id cannot change a series by accident. When the rows are
+    unknown (``None``) the uid's shape and the client's own words remain to go
+    by. Outside this guard: a client that strips the id down to the bare
+    series number for an event whose occurrences are not polled, or that sends
+    ``ALL`` on purpose.
     """
     if recurrence_range == "ALL":
         return
-    if recurrence_range or recurrence_id:
+    if repeating is True or recurrence_range or recurrence_id:
         raise HomeAssistantError(
             "Skylight changes a repeating event as a whole, so Home Assistant can't "
             "change just this occurrence or just the future ones. To change the "
