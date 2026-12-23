@@ -471,23 +471,34 @@ def _unkeyed(ev: CalendarEvent) -> tuple:
 
 
 def _row_repeating(raw_events: Mapping[str, Any] | None, uid: str) -> bool | None:
-    """Whether the event row ``uid`` addresses is part of a repeating event.
+    """Whether the event ``uid`` addresses is part of a repeating event.
 
-    Reads the row itself, because the client cannot be relied on to say so:
-    HA's calendar sends a recurrence_id and a range for a repeating event, but
-    a websocket client can send the uid alone (#81 — that deleted a whole
-    series in 3.5.0). ``None`` when no polled row carries the uid (outside the
-    window, or before the first poll); the caller then decides by
+    Reads the rows themselves, because the client cannot be relied on to say
+    so: HA's calendar sends a recurrence_id and a range for a repeating event,
+    but a websocket client can send the uid alone (#81 — that deleted a whole
+    series in 3.5.0). A row carrying the uid answers directly. A bare uid that
+    no row carries is answered by its occurrences: record ids are unique, so a
+    bare id that prefixes a polled occurrence id (``<uid>-<epoch>``) is that
+    series' id. ``None`` when the polled rows say nothing (outside the window,
+    or before the first poll); the caller then decides by
     :func:`_occurrence_shaped` and by what the client sent.
     """
     if uid is None or not isinstance(raw_events, dict):
         return None
-    for ev in raw_events.get("data") or []:
-        if not isinstance(ev, dict) or str(ev.get("id")) != str(uid):
-            continue
-        attrs = ev.get("attributes") or {}
-        return attrs.get("recurring") is True or bool(attrs.get("rrule"))
+    rows = [ev for ev in raw_events.get("data") or [] if isinstance(ev, dict)]
+    uid = str(uid)
+    for ev in rows:
+        if str(ev.get("id")) == uid:
+            return _flags_repeating(ev)
+    prefix = uid + "-"
+    if uid.isdigit() and any(str(ev.get("id")).startswith(prefix) and _flags_repeating(ev) for ev in rows):
+        return True
     return None
+
+
+def _flags_repeating(ev: Mapping[str, Any]) -> bool:
+    attrs = ev.get("attributes") or {}
+    return attrs.get("recurring") is True or bool(attrs.get("rrule"))
 
 
 def _occurrence_shaped(uid: str) -> bool:
@@ -523,10 +534,13 @@ def _recurring_write_policy(
     websocket clients that send it explicitly (it is what the API does); HA's
     own dialog never does.
 
-    ``repeating`` is what the ROW says (see :func:`_row_repeating`): when the
-    row is repeating the write is refused whatever the client sent, so a bare
-    uid cannot change a series by accident. When the row is unknown (``None``),
-    only the client's own words remain to go by.
+    ``repeating`` is what the ROWS say (see :func:`_row_repeating`): when the
+    event is repeating the write is refused whatever the client sent, so a
+    bare occurrence id cannot change a series by accident. When the rows are
+    unknown (``None``) the uid's shape and the client's own words remain to go
+    by. Outside this guard: a client that strips the id down to the bare
+    series number for an event whose occurrences are not polled, or that sends
+    ``ALL`` on purpose.
     """
     if recurrence_range == "ALL":
         return
