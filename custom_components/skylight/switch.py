@@ -16,7 +16,7 @@ from typing import Any
 
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -290,8 +290,21 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
         await self.coordinator.async_request_refresh()
 
     def _later(self, at: datetime, action) -> None:
+        """Run ``action`` shortly after ``at`` on the event loop.
+
+        A plain callable handed to ``async_call_later`` runs in the executor,
+        where writing entity state is refused — so it is marked as a callback,
+        and an awaitable action becomes a task.
+        """
         delay = max(0.0, (at - dt_util.now()).total_seconds()) + 5
-        async_call_later(self.hass, delay, lambda _now: action())
+
+        @callback
+        def _fire(_now):
+            result = action()
+            if asyncio.iscoroutine(result):
+                self.hass.async_create_task(result)
+
+        async_call_later(self.hass, delay, _fire)
 
     def _write_state_at(self, at: datetime) -> None:
         self._later(at, self.async_write_ha_state)
@@ -383,10 +396,12 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
         record = {**record, "phase": "waking", "edge": edge.isoformat()}
         self._store_record(record)
         await self._async_patch_schedule({"wakes_at": edge.strftime("%H:%M")})
-        # The frame needs to see the wake time before that minute passes; put
-        # the schedule back only once the edge is behind us.
-        await asyncio.sleep(max(0.0, (edge - dt_util.now()).total_seconds()) + 15)
-        await self._async_restore(record)
+        # The frame needs to see the wake time before that minute passes, so
+        # the schedule is put back shortly after the edge rather than now.
+        # The call returns at once; the record carries the rest, so a restart
+        # in between still ends with the schedule restored.
+        self._later(edge + timedelta(seconds=15), self._async_recover)
+        self.async_write_ha_state()
 
     async def _async_restore(self, record: dict) -> None:
         await self._async_patch_schedule(

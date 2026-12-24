@@ -62,6 +62,7 @@ def load():
         "HomeAssistantError": HomeAssistantError, "SkylightAPIError": SkylightAPIError, "SkylightAuthError": SkylightAuthError,
         "raise_write_error": load_raise_write_error(HomeAssistantError),
         "SLEEP_NOW_RECORD": "sleep_now",
+        "callback": lambda fn: fn,
         "dt_util": NS(now=lambda: scope["_now"], as_local=lambda v: v),
         "_now": datetime(2026, 12, 24, 14, 0, 30, tzinfo=CHICAGO),
         "async_call_later": lambda hass, delay, action: scope["_later"].append((delay, action)) or (lambda: None),
@@ -226,15 +227,19 @@ class SleepNowTests(unittest.IsolatedAsyncioTestCase):
     async def test_off_after_an_override_requests_the_wake_edge_then_puts_the_schedule_back(self):
         await self.ent.async_turn_on()
         self.coord.apply(self.api.patches[-1])
-        slept = {"asyncio": NS(sleep=self._sleep)}
-        self.scope["asyncio"] = slept["asyncio"]
         self.scope["_now"] = datetime(2026, 12, 24, 14, 30, 20, tzinfo=CHICAGO)  # asleep on the override
-        self.sleeps = []
         await self.ent.async_turn_off()
-        self.assertEqual(self.api.patches[1], {"wakes_at": "14:32"})
-        self.assertEqual(self.api.patches[2], {"sleeps_at": "21:00", "wakes_at": "06:00"})
+        self.assertEqual(self.api.patches, [{"sleeps_at": "14:02"}, {"wakes_at": "14:32"}])
+        self.assertEqual(self.entry.options["sleep_now"]["phase"], "waking")
+        delay, fire = self.scope["_later"][-1]
+        self.assertAlmostEqual(delay, 120, delta=1)  # the edge + 15 s, plus the helper's 5 s guard
+        # the scheduled callback puts the schedule back and clears the record once the edge is behind us
+        self.scope["_now"] = datetime(2026, 12, 24, 14, 32, 20, tzinfo=CHICAGO)
+        self.hass.async_create_task = lambda coro: asyncio.ensure_future(coro)
+        fire(None)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.api.patches[-1], {"sleeps_at": "21:00", "wakes_at": "06:00"})
         self.assertNotIn("sleep_now", self.entry.options)
-        self.assertEqual(self.sleeps, [115])  # 100 s to the edge, then 15 s, before restoring
 
     async def _sleep(self, seconds):
         self.sleeps.append(seconds)
