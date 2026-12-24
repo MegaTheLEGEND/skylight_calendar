@@ -307,7 +307,12 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
         async_call_later(self.hass, delay, _fire)
 
     def _write_state_at(self, at: datetime) -> None:
-        self._later(at, self.async_write_ha_state)
+        """Write the state at an edge, and refresh so the entities that read the same schedule agree."""
+        self._later(at, self._async_edge_write)
+
+    async def _async_edge_write(self) -> None:
+        self.async_write_ha_state()
+        await self.coordinator.async_request_refresh()
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()

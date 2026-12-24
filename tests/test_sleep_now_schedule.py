@@ -186,6 +186,18 @@ class SleepNowTests(unittest.IsolatedAsyncioTestCase):
         self.scope["_now"] = datetime(2026, 12, 24, 14, 0, 30, tzinfo=CHICAGO)
         self.assertIs(sensor.is_on, False)
 
+    async def test_the_edge_write_refreshes_so_screen_asleep_agrees(self):
+        # Live 2026-12-24: the switch flipped on at the edge but Screen asleep waited for the next poll
+        self.ent._write_state_at(datetime(2026, 12, 24, 14, 2, tzinfo=CHICAGO))
+        self.scope["_now"] = datetime(2026, 12, 24, 14, 2, 20, tzinfo=CHICAGO)
+        self.coord.apply({"sleeps_at": "14:02"})
+        _delay, fire = self.scope["_later"][-1]
+        self.hass.async_create_task = lambda coro: asyncio.ensure_future(coro)
+        fire(None)
+        await asyncio.sleep(0.01)
+        self.assertGreater(self.writes, 0)
+        self.assertEqual(self.coord.refreshes, 1)
+
     def test_a_missing_schedule_reads_unknown(self):
         self.coord.apply({"sleeps_at": None})
         self.assertIsNone(self.ent.is_on)
