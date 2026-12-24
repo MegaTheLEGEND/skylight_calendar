@@ -243,6 +243,7 @@ class SleepNowTests(unittest.IsolatedAsyncioTestCase):
             {"sleeps_at": "21:00", "phase": "sleeping", "edge": "2026-12-24T14:02:00-06:00", "sleep_edge": "2026-12-24T14:02:00-06:00"},
         )
         self.assertGreater(self.writes, 0)
+        self.assertEqual(self.coord.refreshes, 1)  # the PATCH asked for a poll so the time entity follows
         self.assertEqual([at for at, _a, _k in self.scope["_later"]], [datetime(2026, 12, 24, 14, 2, 5, tzinfo=CHICAGO)])  # the bedtime edge; its callback arms the natural wake
 
     async def test_on_inside_the_window_writes_nothing(self):
@@ -464,6 +465,13 @@ class SleepNowTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("sleep_now", self.entry.options)
 
     # ── timers: one per role, cancelled with the entity, retried on failure (review round 2) ──
+    async def test_setup_with_an_unknown_schedule_arms_nothing_and_keeps_the_entity(self):
+        # Before the first refresh completes the schedule is unknown: setup must neither raise nor arm a timer at nothing
+        self.coord.apply({"sleeps_at": None, "wakes_at": None})
+        await self.ent.async_added_to_hass()
+        self.assertEqual(self.scope["_later"], [])
+        self.assertIsNone(self.ent.is_on)
+
     async def test_timers_are_cancelled_with_the_entity(self):
         await self.ent.async_added_to_hass()
         self.assertEqual(len(self.scope["_later"]), 1)
@@ -563,6 +571,7 @@ class SleepNowTests(unittest.IsolatedAsyncioTestCase):
         await self.ent.async_turn_on()
         self.coord.apply(self.api.patches[-1])
         self.coord.apply({"sleep_mode_on": False})
+        self.scope["_now"] = datetime(2026, 12, 24, 14, 30, tzinfo=CHICAGO)  # inside the override window
         self.assertIs(self.ent.is_on, False)
         n = len(self.api.patches)
         await self.ent.async_turn_off()
