@@ -186,7 +186,7 @@ class SleepingSwitchRegistrationTests(unittest.TestCase):
                  if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
                  and n.func.id == "SkylightSleepingSwitch"]
         self.assertEqual(len(calls), 1)
-        self.assertEqual(len(calls[0].args), 4)
+        self.assertEqual(len(calls[0].args), 5)  # coordinator, api, frame_id, frame_name, entry (the sleep-now record lives in its options)
 
     def test_no_parallel_sleep_service(self):
         # docs/design.md principle 1: the action that flips a readable state

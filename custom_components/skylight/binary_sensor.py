@@ -15,10 +15,12 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .coordinator import SkylightFrameCoordinator
 from .entity import SkylightDeviceEntity
+from .switch import screen_asleep
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -129,5 +131,10 @@ class SkylightDeviceBinarySensor(SkylightDeviceEntity, BinarySensorEntity):
 
     @property
     def is_on(self) -> bool | None:
+        data = self.coordinator.data or {}
+        if self._key == "currently_sleeping" and data.get("role") == "calendar":
+            # The flag is not the screen on a Calendar frame (#85); agree with
+            # the Sleeping switch, which reads the schedule and the clock.
+            return screen_asleep(data.get("attributes") or {}, dt_util.now().time())
         raw = self._raw_value
         return None if raw is None else bool(raw)

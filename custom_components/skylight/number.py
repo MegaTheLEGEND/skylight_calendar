@@ -27,7 +27,7 @@ NUMBERS: tuple[NumberEntityDescription, ...] = (
         key="brightness",
         name="Brightness",
         icon="mdi:brightness-6",
-        native_min_value=0,
+        native_min_value=1,
         native_max_value=255,
         native_step=1,
     ),
