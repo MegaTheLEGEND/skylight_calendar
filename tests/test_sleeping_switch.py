@@ -16,7 +16,6 @@ from __future__ import annotations
 import ast
 import asyncio
 import unittest
-from types import SimpleNamespace
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -72,7 +71,7 @@ def load_sleeping_switch():
         "timedelta": timedelta,
         "SLEEP_NOW_RECORD": "sleep_now",
         "callback": lambda fn: fn,
-        "_LOGGER": SimpleNamespace(warning=lambda *a, **k: None),
+        "_LOGGER": NS(warning=lambda *a, **k: None),
         "async_call_later": lambda *a, **k: (lambda: None),
         "async_track_point_in_time": lambda *a, **k: (lambda: None),
     }

@@ -47,13 +47,21 @@ def load():
             self._frame_name = frame_name
             self._key = key
             self._attr_unique_id = f"skylight_{frame_id}_{unique_suffix or key}"
+            self._on_remove = []
 
         @property
         def _raw_value(self):
             return ((self.coordinator.data or {}).get("attributes") or {}).get(self._key)
 
+        def async_on_remove(self, callback):
+            self._on_remove.append(callback)
+
         async def async_added_to_hass(self):
             return None
+
+        def remove(self):
+            for callback in self._on_remove:
+                callback()
 
         async def _async_patch(self, value):
             raise AssertionError("the schedule path patches through the frame device, not the state key")
@@ -73,10 +81,21 @@ def load():
         "_warnings": [],
         "dt_util": NS(now=lambda: scope["_now"], as_local=lambda v: v),
         "_now": datetime(2026, 12, 24, 14, 0, 30, tzinfo=CHICAGO),
-        "async_call_later": lambda hass, delay, action: scope["_later"].append((scope["_now"] + timedelta(seconds=delay), action, "later")) or (lambda: None),
-        "async_track_point_in_time": lambda hass, action, point: scope["_later"].append((point, action, "point")) or (lambda: None),
         "_later": [],
     }
+
+    def _sched(at, action, kind):
+        entry = [at, action, kind]
+        scope["_later"].append(entry)
+
+        def _cancel():
+            if entry in scope["_later"]:
+                scope["_later"].remove(entry)
+
+        return _cancel
+
+    scope["async_call_later"] = lambda hass, delay, action: _sched(scope["_now"] + timedelta(seconds=delay), action, "later")
+    scope["async_track_point_in_time"] = lambda hass, action, point: _sched(point, action, "point")
     exec(compile(ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[])), str(PKG / "switch.py"), "exec"), scope)  # noqa: S102
     return scope
 
@@ -91,7 +110,6 @@ class Hass:
     def __init__(self, entry):
         self.config_entries = self
         self._entry = entry
-        self.unloaded = []
 
     def async_create_task(self, coro):
         return asyncio.ensure_future(coro)
@@ -142,7 +160,6 @@ class SleepNowTests(unittest.IsolatedAsyncioTestCase):
         self.ent.hass = self.hass
         self.writes = 0
         self.ent.async_write_ha_state = lambda: setattr(self, "writes", self.writes + 1)
-        self.ent.async_on_unload = self.hass.unloaded.append
 
     # ── helpers ──────────────────────────────────────────────────────────────
     def test_the_window_wraps_around_midnight_and_equal_times_are_no_window(self):
@@ -163,9 +180,10 @@ class SleepNowTests(unittest.IsolatedAsyncioTestCase):
 
     async def fire(self, index=-1):
         """Run one scheduled callback as Home Assistant would (on the loop)."""
-        at, action, _kind = self.scope["_later"][index]
-        if isinstance(at, datetime):
-            self.scope["_now"] = max(self.scope["_now"], at)
+        entry = self.scope["_later"][index]
+        self.scope["_later"].remove(entry)  # one-shot, like the real schedulers
+        at, action, _kind = entry
+        self.scope["_now"] = max(self.scope["_now"], at)
         task = action(None)
         if task is not None:
             await task  # the awaitable action was created as a task; let it finish
@@ -225,7 +243,7 @@ class SleepNowTests(unittest.IsolatedAsyncioTestCase):
             {"sleeps_at": "21:00", "phase": "sleeping", "edge": "2026-12-24T14:02:00-06:00", "sleep_edge": "2026-12-24T14:02:00-06:00"},
         )
         self.assertGreater(self.writes, 0)
-        self.assertEqual([at for at, _a, _k in self.scope["_later"]], [datetime(2026, 12, 24, 14, 2, 5, tzinfo=CHICAGO), datetime(2026, 12, 25, 6, 0, 5, tzinfo=CHICAGO)])  # the bedtime edge and the natural wake
+        self.assertEqual([at for at, _a, _k in self.scope["_later"]], [datetime(2026, 12, 24, 14, 2, 5, tzinfo=CHICAGO)])  # the bedtime edge; its callback arms the natural wake
 
     async def test_on_inside_the_window_writes_nothing(self):
         self.scope["_now"] = datetime(2026, 12, 24, 23, 30, tzinfo=CHICAGO)
@@ -265,10 +283,12 @@ class SleepNowTests(unittest.IsolatedAsyncioTestCase):
         await self.ent.async_turn_on()
         self.coord.apply(self.api.patches[-1])
         writes_before, refreshes_before = self.writes, self.coord.refreshes
-        await self.fire(0)  # the bedtime edge: state written and refreshed, nothing restored
+        await self.fire(0)  # the bedtime edge: state written and refreshed, nothing restored (no coord.apply: the write-through carries the new bedtime)
         self.assertEqual(len(self.api.patches), 1)
+        self.assertIs(self.ent.is_on, True)  # the PATCH was folded into the cached schedule at once
         self.assertEqual(self.writes, writes_before + 1)  # Live 2026-12-24: the switch stayed off at the edge without this
         self.assertEqual(self.coord.refreshes, refreshes_before + 1)
+        self.assertEqual([(at, kind) for at, _a, kind in self.scope["_later"]], [(datetime(2026, 12, 25, 6, 0, 5, tzinfo=CHICAGO), "point")])  # hours away: wall clock
         self.scope["_now"] = datetime(2026, 12, 25, 6, 0, 5, tzinfo=CHICAGO)  # the next morning
         await self.fire(-1)
         self.assertEqual(self.api.patches[-1], {"sleeps_at": "21:00"})  # only what the override moved
@@ -305,12 +325,13 @@ class SleepNowTests(unittest.IsolatedAsyncioTestCase):
         await self.fire(-1)
         self.assertEqual(self.api.patches[-1], {"sleeps_at": "21:00", "wakes_at": "06:00"})
         self.assertNotIn("sleep_now", self.entry.options)
+        self.assertEqual(self.scope["_later"][-1][0], datetime(2026, 12, 24, 21, 0, 5, tzinfo=CHICAGO))  # back on the natural edges
 
     async def test_off_before_the_wake_edge_on_setup_does_not_restore_yet(self):
         # HA restarted 30 s before the pending wake edge: restoring now would cancel the wake
         edge = self.scope["_now"] + timedelta(seconds=30)
         self.entry.options["sleep_now"] = {"sleeps_at": "21:00", "wakes_at": "06:00", "phase": "waking", "edge": edge.isoformat(), "sleep_edge": "2026-12-24T14:02:00-06:00"}
-        self.coord.apply({"sleeps_at": "14:02", "wakes_at": "14:31"})
+        self.coord.apply({"sleeps_at": "14:02", "wakes_at": edge.strftime("%H:%M")})  # the frame holds the moved times
         self.scope["_later"].clear()
         await self.ent.async_added_to_hass()
         self.assertEqual(self.api.patches, [])
@@ -367,6 +388,7 @@ class SleepNowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(self.ent.is_on, True)
         self.assertNotEqual(self.coord.data["attributes"]["sleeps_at"], self.coord.data["attributes"]["wakes_at"])
         self.assertIn("wakes_at", self.entry.options["sleep_now"])  # still carried from the cancelled wake…
+        self.assertEqual([at for at, _a, _k in self.scope["_later"]], [datetime(2026, 12, 25, 6, 0, 5, tzinfo=CHICAGO)])  # the real wake, not the cancelled minute
         self.scope["_now"] = datetime(2026, 12, 25, 6, 0, 5, tzinfo=CHICAGO)
         await self.fire(-1)  # …but the natural wake puts back only the bedtime
         self.assertEqual(self.api.patches[-1], {"sleeps_at": "21:00"})
@@ -431,6 +453,7 @@ class SleepNowTests(unittest.IsolatedAsyncioTestCase):
         self.entry.options["sleep_now"] = {"sleeps_at": "21:00", "phase": "sleeping", "edge": "2026-12-24T14:02:00-06:00", "sleep_edge": "2026-12-24T14:02:00-06:00"}
         self.scope["_now"] = datetime(2026, 12, 25, 7, 0, tzinfo=CHICAGO)
         self.api.error = SkylightAPIError("down")
+        self.coord.apply({"sleeps_at": "14:02"})  # the frame still holds the moved bedtime
         await self.ent.async_added_to_hass()  # must not raise
         self.assertEqual(len(self.scope["_warnings"]), 1)
         self.assertIn("sleep_now", self.entry.options)
@@ -439,6 +462,121 @@ class SleepNowTests(unittest.IsolatedAsyncioTestCase):
         await self.fire(-1)
         self.assertEqual(self.api.patches[-1], {"sleeps_at": "21:00"})
         self.assertNotIn("sleep_now", self.entry.options)
+
+    # ── timers: one per role, cancelled with the entity, retried on failure (review round 2) ──
+    async def test_timers_are_cancelled_with_the_entity(self):
+        await self.ent.async_added_to_hass()
+        self.assertEqual(len(self.scope["_later"]), 1)
+        self.ent.remove()
+        self.assertEqual(self.scope["_later"], [])
+        self.assertEqual(self.ent._unsub, {})
+
+    async def test_callbacks_do_not_accumulate_across_overrides(self):
+        for day in (24, 25):
+            self.scope["_now"] = datetime(2026, 12, day, 14, 0, 30, tzinfo=CHICAGO)
+            await self.ent.async_turn_on()
+            self.coord.apply(self.api.patches[-1])
+            await self.fire(0)  # the bedtime edge arms the wake (replacing any older wake timer)
+            self.assertEqual(len(self.scope["_later"]), 1)
+            self.scope["_now"] = datetime(2026, 12, day + 1, 6, 0, 5, tzinfo=CHICAGO)
+            await self.fire(-1)  # the natural wake restores and arms the next edge
+            self.assertEqual(len(self.scope["_later"]), 1)
+            self.assertNotIn("sleep_now", self.entry.options)
+        self.assertEqual(self.scope["_later"][0][0], datetime(2026, 12, 26, 21, 0, 5, tzinfo=CHICAGO))
+
+    async def test_a_failed_restore_on_the_wake_edge_is_retried_with_backoff(self):
+        await self.ent.async_turn_on()
+        self.coord.apply(self.api.patches[-1])
+        await self.fire(0)
+        self.scope["_now"] = datetime(2026, 12, 25, 6, 0, 5, tzinfo=CHICAGO)
+        self.api.error = SkylightAPIError("down")
+        await self.fire(-1)
+        self.assertEqual(len(self.scope["_warnings"]), 1)
+        self.assertIn("sleep_now", self.entry.options)  # the bedtime is still moved: the record stays until it is back
+        self.assertEqual(self.scope["_later"][-1][0], self.scope["_now"] + timedelta(seconds=65))
+        self.scope["_now"] += timedelta(seconds=65)
+        await self.fire(-1)  # fails again: still retrying, further apart
+        self.assertEqual(len(self.scope["_warnings"]), 2)
+        self.assertEqual(self.scope["_later"][-1][0], self.scope["_now"] + timedelta(seconds=125))
+        self.assertIn("sleep_now", self.entry.options)
+        self.api.error = None
+        self.scope["_now"] += timedelta(seconds=125)
+        await self.fire(-1)
+        self.assertEqual(self.api.patches[-1], {"sleeps_at": "21:00"})
+        self.assertNotIn("sleep_now", self.entry.options)
+        self.assertEqual(self.ent._retry_delay, timedelta(seconds=60))  # back to the first delay after a success
+
+    async def test_a_second_setup_failure_keeps_retrying(self):
+        self.entry.options["sleep_now"] = {"sleeps_at": "21:00", "phase": "sleeping", "edge": "2026-12-24T14:02:00-06:00", "sleep_edge": "2026-12-24T14:02:00-06:00"}
+        self.scope["_now"] = datetime(2026, 12, 25, 7, 0, tzinfo=CHICAGO)
+        self.api.error = SkylightAPIError("down")
+        self.coord.apply({"sleeps_at": "14:02"})  # the frame still holds the moved bedtime
+        await self.ent.async_added_to_hass()
+        await self.fire(-1)  # the retry fails too
+        self.assertEqual(len(self.scope["_warnings"]), 2)
+        self.assertIn("sleep_now", self.entry.options)
+        self.assertEqual(self.scope["_later"][-1][0], self.scope["_now"] + timedelta(seconds=125))
+
+    async def test_a_sleeps_at_changed_during_the_override_survives_the_restore(self):
+        await self.ent.async_turn_on()
+        self.coord.apply(self.api.patches[-1])
+        self.coord.apply({"sleeps_at": "20:30"})  # the user, during the override
+        self.scope["_now"] = datetime(2026, 12, 25, 6, 0, 5, tzinfo=CHICAGO)
+        n = len(self.api.patches)
+        await self.fire(-1)
+        self.assertEqual(len(self.api.patches), n)  # nothing written: the bedtime on the frame is the user's now
+        self.assertNotIn("sleep_now", self.entry.options)
+        self.assertEqual(self.scope["_later"][-1][0], datetime(2026, 12, 25, 20, 30, 5, tzinfo=CHICAGO))  # back on the natural edges
+
+    async def test_on_too_close_to_the_wake_edge_starts_over_instead_of_cancelling(self):
+        await self.ent.async_turn_on()
+        self.coord.apply(self.api.patches[-1])
+        self.scope["_now"] = datetime(2026, 12, 24, 14, 30, 20, tzinfo=CHICAGO)
+        await self.ent.async_turn_off()
+        self.coord.apply(self.api.patches[-1])
+        self.scope["_now"] = datetime(2026, 12, 24, 14, 31, 10, tzinfo=CHICAGO)  # 50 s before the wake edge: the frame can't be told in time
+        n = len(self.api.patches)
+        await self.ent.async_turn_on()
+        self.assertEqual(self.api.patches[n], {"sleeps_at": "21:00", "wakes_at": "06:00"})  # the schedule back first…
+        self.assertEqual(self.api.patches[n + 1], {"sleeps_at": "14:33"})  # …then a fresh bedtime
+        self.assertEqual(self.entry.options["sleep_now"]["phase"], "sleeping")
+        self.assertEqual(self.scope["_later"][-1][0], datetime(2026, 12, 24, 14, 33, 5, tzinfo=CHICAGO))
+
+    async def test_on_once_the_wake_edge_has_passed_starts_over(self):
+        self.entry.options["sleep_now"] = {"sleeps_at": "21:00", "wakes_at": "06:00", "phase": "waking", "edge": "2026-12-24T14:32:00-06:00", "sleep_edge": "2026-12-24T14:02:00-06:00"}
+        self.coord.apply({"sleeps_at": "14:02", "wakes_at": "14:32"})
+        self.scope["_now"] = datetime(2026, 12, 24, 14, 32, 40, tzinfo=CHICAGO)  # inside the margin, before the restore fires
+        await self.ent.async_turn_on()
+        self.assertEqual(self.api.patches[0], {"sleeps_at": "21:00", "wakes_at": "06:00"})  # the record's times are put back before anything new
+        self.assertEqual(self.api.patches[1], {"sleeps_at": "14:34"})
+        self.assertEqual(self.entry.options["sleep_now"]["sleeps_at"], "21:00")
+
+    async def test_setup_inside_the_wake_margin_waits_it_out(self):
+        edge = self.scope["_now"] - timedelta(seconds=10)
+        self.entry.options["sleep_now"] = {"sleeps_at": "21:00", "wakes_at": "06:00", "phase": "waking", "edge": edge.isoformat(), "sleep_edge": "2026-12-24T14:02:00-06:00"}
+        self.coord.apply({"sleeps_at": "14:02", "wakes_at": edge.strftime("%H:%M")})
+        await self.ent.async_added_to_hass()
+        self.assertEqual(self.api.patches, [])
+        self.assertEqual(self.scope["_later"][-1][0], edge + timedelta(seconds=35))
+
+    async def test_off_with_sleep_mode_turned_off_mid_override_just_restores(self):
+        await self.ent.async_turn_on()
+        self.coord.apply(self.api.patches[-1])
+        self.coord.apply({"sleep_mode_on": False})
+        self.assertIs(self.ent.is_on, False)
+        n = len(self.api.patches)
+        await self.ent.async_turn_off()
+        self.assertEqual(self.api.patches[n:], [{"sleeps_at": "21:00"}])  # no wake edge to request
+        self.assertNotIn("sleep_now", self.entry.options)
+
+    async def test_a_missing_wake_time_at_the_bedtime_edge_keeps_the_override_and_looks_again(self):
+        await self.ent.async_turn_on()
+        self.coord.apply(self.api.patches[-1])
+        self.coord.apply({"wakes_at": None})
+        await self.fire(0)
+        self.assertEqual(len(self.api.patches), 1)
+        self.assertIn("sleep_now", self.entry.options)
+        self.assertEqual(self.scope["_later"][-1][0], self.scope["_now"] + timedelta(seconds=65))
 
     # ── errors ───────────────────────────────────────────────────────────────
     async def test_a_rejected_patch_is_translated_without_leaking_the_response(self):
