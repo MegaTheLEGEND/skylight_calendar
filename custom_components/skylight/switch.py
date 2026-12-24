@@ -359,12 +359,11 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
         """
         record = self._record()
         now = dt_util.now()
+        sleeps, wakes = self._device_times()
         if record is None:
-            sleeps, wakes = self._device_times()
             if sleeps is None or wakes is None:
                 return
-            self.async_write_ha_state()
-            await self.coordinator.async_request_refresh()
+            await self._async_write_and_refresh()
             self._write_state_at(
                 min(_next_occurrence(now, sleeps), _next_occurrence(now, wakes))
             )
@@ -374,20 +373,27 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
             if now >= edge + self._EDGE_MARGIN:
                 await self._async_restore(record)
             else:
+                self.async_write_ha_state()
                 self._later(edge + self._EDGE_MARGIN, self._async_recover)
             return
-        sleeps, wakes = self._device_times()
         if now < edge:
             # A restart right after turning on: the bedtime edge is still ahead.
+            self.async_write_ha_state()
             self._write_state_at(edge)
             if wakes is not None:
                 self._later(_next_occurrence(now, wakes), self._async_recover)
             return
         if wakes is not None and _in_window(now.time(), sleeps, wakes):
-            # Still asleep on the override; the natural wake ends it.
+            # Still asleep on the override (the bedtime edge just passed, or a
+            # restart landed here); the natural wake ends it.
+            await self._async_write_and_refresh()
             self._later(_next_occurrence(now, wakes), self._async_recover)
             return
         await self._async_restore(record)  # it woke by schedule: bedtime back
+
+    async def _async_write_and_refresh(self) -> None:
+        self.async_write_ha_state()
+        await self.coordinator.async_request_refresh()
 
     async def _async_sleep_now(self) -> None:
         attrs = self._attrs()
@@ -484,8 +490,7 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
             patch["wakes_at"] = record["wakes_at"]
         await self._async_patch_schedule(patch)
         self._store_record(None)
-        self.async_write_ha_state()
-        await self.coordinator.async_request_refresh()
+        await self._async_write_and_refresh()
         now = dt_util.now()
         sleeps, wakes = self._device_times()
         if sleeps is not None and wakes is not None:

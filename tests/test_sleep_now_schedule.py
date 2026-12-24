@@ -264,9 +264,11 @@ class SleepNowTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_natural_wake_puts_the_bedtime_back_without_a_restart(self):
         await self.ent.async_turn_on()
         self.coord.apply(self.api.patches[-1])
+        writes_before, refreshes_before = self.writes, self.coord.refreshes
         await self.fire(0)  # the bedtime edge: state written and refreshed, nothing restored
         self.assertEqual(len(self.api.patches), 1)
-        self.assertEqual(self.coord.refreshes, 1)
+        self.assertEqual(self.writes, writes_before + 1)  # Live 2026-12-24: the switch stayed off at the edge without this
+        self.assertEqual(self.coord.refreshes, refreshes_before + 1)
         self.scope["_now"] = datetime(2026, 12, 25, 6, 0, 5, tzinfo=CHICAGO)  # the next morning
         await self.fire(-1)
         self.assertEqual(self.api.patches[-1], {"sleeps_at": "21:00"})  # only what the override moved
@@ -419,9 +421,10 @@ class SleepNowTests(unittest.IsolatedAsyncioTestCase):
         await self.ent.async_added_to_hass()
         self.assertEqual(self.api.patches, [])
         self.assertEqual(self.scope["_later"][-1][0], datetime(2026, 12, 24, 21, 0, 5, tzinfo=CHICAGO))  # the 21:00 bedtime (+ the guard)
+        writes_before, refreshes_before = self.writes, self.coord.refreshes
         await self.fire(0)  # 21:00: state written, refresh asked, the next edge (06:00) armed
-        self.assertGreater(self.writes, 0)
-        self.assertEqual(self.coord.refreshes, 2)
+        self.assertEqual(self.writes, writes_before + 1)
+        self.assertEqual(self.coord.refreshes, refreshes_before + 1)
         self.assertEqual(self.scope["_later"][-1][0], datetime(2026, 12, 25, 6, 0, 5, tzinfo=CHICAGO))
 
     async def test_a_failed_setup_restore_keeps_the_entity_and_retries(self):
