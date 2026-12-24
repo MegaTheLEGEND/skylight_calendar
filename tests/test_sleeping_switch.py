@@ -16,6 +16,8 @@ from __future__ import annotations
 import ast
 import asyncio
 import unittest
+from types import SimpleNamespace
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -66,6 +68,13 @@ def load_sleeping_switch():
         "SkylightAPIError": SkylightAPIError,
         "SkylightAuthError": SkylightAuthError,
         "raise_write_error": load_raise_write_error(HomeAssistantError),
+        # names the module and the class body need; the Calendar-frame schedule path is tested in test_sleep_now_schedule
+        "timedelta": timedelta,
+        "SLEEP_NOW_RECORD": "sleep_now",
+        "callback": lambda fn: fn,
+        "_LOGGER": SimpleNamespace(warning=lambda *a, **k: None),
+        "async_call_later": lambda *a, **k: (lambda: None),
+        "async_track_point_in_time": lambda *a, **k: (lambda: None),
     }
     exec(compile(module, str(PKG / "switch.py"), "exec"), scope)
     return scope["SkylightSleepingSwitch"]

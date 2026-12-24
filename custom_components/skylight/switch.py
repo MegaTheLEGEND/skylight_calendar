@@ -2,16 +2,17 @@
 
 Every switch here is state-first: ``is_on`` is a value the device reports, and
 ``turn_on`` / ``turn_off`` change it. The setting switches PATCH one attribute;
-the sleeping switch posts the app's "Sleep now" / wake action instead.
+the sleeping switch does what puts the screen to sleep on that frame: the
+app's "Sleep now" / wake action where the frame honours it, and the sleep
+schedule on a Calendar frame (see ``SkylightSleepingSwitch``).
 """
 
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, time, timedelta
-
 import logging
 from dataclasses import dataclass
+from datetime import datetime, time, timedelta
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
@@ -20,7 +21,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.event import async_call_later, async_track_point_in_time
 from homeassistant.util import dt as dt_util
 
 from .api import SkylightAPIError, SkylightAuthError
@@ -160,6 +161,8 @@ def _parse_hhmm(value: object) -> time | None:
 
 def _in_window(now: time, sleeps: time, wakes: time) -> bool:
     """Whether ``now`` is inside a daily sleep window, which may wrap past midnight."""
+    if sleeps == wakes:
+        return False
     if sleeps < wakes:
         return sleeps <= now < wakes
     return now >= sleeps or now < wakes
@@ -257,6 +260,19 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
             await self._async_set_sleeping(False)
 
     # ── the schedule path (Calendar frames) ─────────────────────────────────
+    #
+    # The record (entry.options[SLEEP_NOW_RECORD]) while an override is in motion:
+    #   sleeps_at   the bedtime that was moved aside (always present)
+    #   wakes_at    the wake time that was moved aside (once turning off moved it)
+    #   phase       "sleeping" (bedtime moved) or "waking" (wake time moved)
+    #   edge        the ISO minute being waited on (the bedtime edge or the wake edge)
+    #   sleep_edge  the ISO minute the bedtime was moved to
+    # It is written before the frame is touched and cleared only once the
+    # schedule is back, so a restart anywhere in between ends restored.
+
+    # The frame has to see the wake minute before the schedule goes back.
+    _EDGE_MARGIN = timedelta(seconds=30)
+
     def _record(self) -> dict | None:
         record = (getattr(self._entry, "options", None) or {}).get(SLEEP_NOW_RECORD)
         return dict(record) if isinstance(record, dict) else None
@@ -292,9 +308,11 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
     def _later(self, at: datetime, action) -> None:
         """Run ``action`` shortly after ``at`` on the event loop.
 
-        A plain callable handed to ``async_call_later`` runs in the executor,
-        where writing entity state is refused — so it is marked as a callback,
-        and an awaitable action becomes a task.
+        A plain callable handed to the schedulers runs in the executor, where
+        writing entity state is refused — so it is marked as a callback, and
+        an awaitable action becomes a task. Long waits are tracked by wall
+        clock so a DST change doesn't move them; everything is unloaded with
+        the entity, and setup recovery covers what a reload interrupts.
         """
         delay = max(0.0, (at - dt_util.now()).total_seconds()) + 5
 
@@ -304,47 +322,72 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
             if asyncio.iscoroutine(result):
                 self.hass.async_create_task(result)
 
-        async_call_later(self.hass, delay, _fire)
+        if delay > 3600:
+            unsub = async_track_point_in_time(
+                self.hass, _fire, dt_util.as_local(at + timedelta(seconds=5))
+            )
+        else:
+            unsub = async_call_later(self.hass, delay, _fire)
+        if hasattr(self, "async_on_unload"):
+            self.async_on_unload(unsub)
 
     def _write_state_at(self, at: datetime) -> None:
-        """Write the state at an edge, and refresh so the entities that read the same schedule agree."""
-        self._later(at, self._async_edge_write)
-
-    async def _async_edge_write(self) -> None:
-        self.async_write_ha_state()
-        await self.coordinator.async_request_refresh()
+        """Write the state at an edge; the recovery re-arms the next edge."""
+        self._later(at, self._async_recover)
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        if self._uses_schedule:
+        if not self._uses_schedule:
+            return
+        try:
             await self._async_recover()
+        except HomeAssistantError as err:
+            # A failed setup-time restore must not take the entity down; the
+            # record makes a retry shortly safe.
+            _LOGGER.warning(
+                "Skylight %s: could not finish the sleep schedule recovery yet: %s",
+                self._frame_name,
+                err,
+            )
+            self._later(dt_util.now() + timedelta(seconds=60), self._async_recover)
 
     async def _async_recover(self) -> None:
-        """Put the schedule back after anything interrupted an override.
+        """Keep the switch true to the clock and the schedule whole.
 
-        Called when the entity is added (a restart may have caught the frame
-        mid-override) and at the edges an override depends on.
+        Runs at setup, at every schedule edge (then re-arms the next one), and
+        once an override's edge has passed.
         """
         record = self._record()
         now = dt_util.now()
         if record is None:
             sleeps, wakes = self._device_times()
-            if sleeps is not None and wakes is not None:
-                self._write_state_at(min(_next_occurrence(now, sleeps), _next_occurrence(now, wakes)))
+            if sleeps is None or wakes is None:
+                return
+            self.async_write_ha_state()
+            await self.coordinator.async_request_refresh()
+            self._write_state_at(
+                min(_next_occurrence(now, sleeps), _next_occurrence(now, wakes))
+            )
             return
         edge = datetime.fromisoformat(record["edge"])
         if record.get("phase") == "waking":
-            if now >= edge + timedelta(seconds=15):
+            if now >= edge + self._EDGE_MARGIN:
                 await self._async_restore(record)
             else:
-                self._later(edge + timedelta(seconds=15), self._async_recover)
+                self._later(edge + self._EDGE_MARGIN, self._async_recover)
             return
-        sleeps, wakes = _parse_hhmm(record["sleeps_at"]), _parse_hhmm(record["wakes_at"])
-        current_sleeps = _parse_hhmm(self._attrs().get("sleeps_at"))
-        if current_sleeps is not None and _in_window(now.time(), current_sleeps, wakes):
+        sleeps, wakes = self._device_times()
+        if now < edge:
+            # A restart right after turning on: the bedtime edge is still ahead.
+            self._write_state_at(edge)
+            if wakes is not None:
+                self._later(_next_occurrence(now, wakes), self._async_recover)
+            return
+        if wakes is not None and _in_window(now.time(), sleeps, wakes):
+            # Still asleep on the override; the natural wake ends it.
             self._later(_next_occurrence(now, wakes), self._async_recover)
             return
-        await self._async_restore(record)
+        await self._async_restore(record)  # it woke by schedule: bedtime back
 
     async def _async_sleep_now(self) -> None:
         attrs = self._attrs()
@@ -361,24 +404,50 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
                 "hasn't completed."
             )
         record = self._record()
+        if record is not None:
+            if record.get("phase") == "waking":
+                if now < datetime.fromisoformat(record["edge"]):
+                    # The wake hasn't happened: cancel it before the frame sees
+                    # the minute, and keep the override.
+                    await self._async_patch_schedule({"wakes_at": record["wakes_at"]})
+                    record = {
+                        **record,
+                        "phase": "sleeping",
+                        "edge": record["sleep_edge"],
+                    }
+                    self._store_record(record)
+                    self.async_write_ha_state()
+                    self._later(_next_occurrence(now, wakes), self._async_recover)
+                    return
+                await self._async_restore(record)  # it is waking: start over
+                record = None
+                sleeps, wakes = self._device_times()
+            else:
+                landed = _parse_hhmm(attrs.get("sleeps_at")) == datetime.fromisoformat(
+                    record["sleep_edge"]
+                ).time()
+                if landed:
+                    if _in_window(now.time(), sleeps, wakes):
+                        self.async_write_ha_state()  # already asleep on it
+                        return
+                    await self._async_restore(record)  # stale: it woke by schedule
+                    record = None
+                    sleeps, wakes = self._device_times()
+                # else the bedtime PATCH never landed: move it again below
         if record is None and _in_window(now.time(), sleeps, wakes):
             self.async_write_ha_state()  # already asleep on its own schedule
-            return
-        if record is not None and _parse_hhmm(self._attrs().get("sleeps_at")) == _parse_hhmm(
-            record.get("edge", "")[11:16]
-        ):
-            self.async_write_ha_state()  # the override already landed; the edge will do the rest
             return
         edge = _next_minute(now)
         record = {
             "sleeps_at": (record or {}).get("sleeps_at") or f"{sleeps:%H:%M}",
-            "wakes_at": (record or {}).get("wakes_at") or f"{wakes:%H:%M}",
             "phase": "sleeping",
             "edge": edge.isoformat(),
+            "sleep_edge": edge.isoformat(),
         }
         self._store_record(record)
         await self._async_patch_schedule({"sleeps_at": edge.strftime("%H:%M")})
         self._write_state_at(edge)
+        self._later(_next_occurrence(now, wakes), self._async_recover)
         self.async_write_ha_state()
 
     async def _async_wake_now(self) -> None:
@@ -395,25 +464,32 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
             self.async_write_ha_state()
             return
         if not asleep:
-            await self._async_restore(record)  # it woke by schedule; put the schedule back
+            await self._async_restore(record)  # it woke by schedule
+            return
+        if record.get("phase") == "waking" and now < datetime.fromisoformat(record["edge"]):
+            self.async_write_ha_state()  # already waking
             return
         edge = _next_minute(now)
-        record = {**record, "phase": "waking", "edge": edge.isoformat()}
+        record = {**record, "wakes_at": f"{wakes:%H:%M}", "phase": "waking", "edge": edge.isoformat()}
         self._store_record(record)
         await self._async_patch_schedule({"wakes_at": edge.strftime("%H:%M")})
-        # The frame needs to see the wake time before that minute passes, so
-        # the schedule is put back shortly after the edge rather than now.
-        # The call returns at once; the record carries the rest, so a restart
-        # in between still ends with the schedule restored.
-        self._later(edge + timedelta(seconds=15), self._async_recover)
+        # The schedule goes back once the frame has seen the wake minute.
+        self._later(edge + self._EDGE_MARGIN, self._async_recover)
         self.async_write_ha_state()
 
     async def _async_restore(self, record: dict) -> None:
-        await self._async_patch_schedule(
-            {"sleeps_at": record["sleeps_at"], "wakes_at": record["wakes_at"]}
-        )
+        """Put back only what the override moved, so a schedule edited meanwhile survives."""
+        patch = {"sleeps_at": record["sleeps_at"]}
+        if record.get("phase") == "waking" and record.get("wakes_at"):
+            patch["wakes_at"] = record["wakes_at"]
+        await self._async_patch_schedule(patch)
         self._store_record(None)
         self.async_write_ha_state()
+        await self.coordinator.async_request_refresh()
+        now = dt_util.now()
+        sleeps, wakes = self._device_times()
+        if sleeps is not None and wakes is not None:
+            self._write_state_at(min(_next_occurrence(now, sleeps), _next_occurrence(now, wakes)))
 
     async def _async_set_sleeping(self, sleeping: bool) -> None:
         action = "start_sleep" if sleeping else "end_sleep"
