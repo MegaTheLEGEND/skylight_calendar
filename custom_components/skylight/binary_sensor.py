@@ -132,9 +132,10 @@ class SkylightDeviceBinarySensor(SkylightDeviceEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool | None:
         data = self.coordinator.data or {}
-        if self._key == "currently_sleeping" and data.get("role") == "calendar":
+        attrs = data.get("attributes") or {}
+        if self._key == "currently_sleeping" and (attrs.get("role") or data.get("role")) == "calendar":
             # The flag is not the screen on a Calendar frame (#85); agree with
             # the Sleeping switch, which reads the schedule and the clock.
-            return screen_asleep(data.get("attributes") or {}, dt_util.now().time())
+            return screen_asleep(attrs, dt_util.now().time())
         raw = self._raw_value
         return None if raw is None else bool(raw)

@@ -107,7 +107,7 @@ class FakeAPI:
 
 class Coordinator:
     def __init__(self, attrs, role="calendar"):
-        self.data = {"device_id": "d1", "role": role, "attributes": dict(attrs)}
+        self.data = {"device_id": "d1", "attributes": {"role": role, **dict(attrs)}}
         self.device_id = "d1"
         self.refreshes = 0
 

@@ -226,9 +226,9 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
 
     @property
     def _uses_schedule(self) -> bool:
-        return self._entry is not None and (
-            (self.coordinator.data or {}).get("role") == "calendar"
-        )
+        # The role is a device attribute on the wire; the data key is a fallback.
+        role = self._attrs().get("role") or (self.coordinator.data or {}).get("role")
+        return self._entry is not None and role == "calendar"
 
     def _attrs(self) -> dict:
         return (self.coordinator.data or {}).get("attributes") or {}
