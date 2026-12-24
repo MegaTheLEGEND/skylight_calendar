@@ -284,8 +284,25 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
     _RETRY_MAX = timedelta(minutes=30)
 
     def _record(self) -> dict | None:
+        """The override record, or None if there is none or it isn't one we wrote.
+
+        A record we can't read (an older or hand-edited shape) is treated as no
+        record: the schedule on the frame is what it is, and nothing is restored.
+        """
         record = (getattr(self._entry, "options", None) or {}).get(SLEEP_NOW_RECORD)
-        return dict(record) if isinstance(record, dict) else None
+        if not isinstance(record, dict):
+            return None
+        try:
+            datetime.fromisoformat(record["edge"])
+            datetime.fromisoformat(record["sleep_edge"])
+            return {**record, "sleeps_at": str(record["sleeps_at"]), "phase": str(record["phase"])}
+        except (KeyError, TypeError, ValueError):
+            return None
+
+    @staticmethod
+    def _minute(value: str) -> time:
+        """The minute an ISO edge falls on — the grid the frame's times live on."""
+        return datetime.fromisoformat(value).replace(second=0, microsecond=0).time()
 
     def _store_record(self, record: dict | None) -> None:
         options = dict(self._entry.options)
@@ -338,11 +355,16 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
         return async_call_later(self.hass, delay, _fire)
 
     def _arm(self, role: str, at: datetime) -> None:
-        """Keep exactly one pending timer for ``role``."""
+        """Keep exactly one pending timer for ``role``; a fired one drops out of the table."""
         old = self._unsub.pop(role, None)
         if old is not None:
             old()
-        self._unsub[role] = self._later(at, self._async_recover_guarded)
+
+        def _run():
+            self._unsub.pop(role, None)
+            return self._async_recover_guarded()
+
+        self._unsub[role] = self._later(at, _run)
 
     def _disarm(self, role: str) -> None:
         old = self._unsub.pop(role, None)
@@ -512,8 +534,12 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
         if not asleep:
             await self._async_restore(record)  # it woke by schedule (or sleep mode went off)
             return
-        if record.get("phase") == "waking" and now < datetime.fromisoformat(record["edge"]):
-            self.async_write_ha_state()  # already waking
+        if (
+            record.get("phase") == "waking"
+            and now < datetime.fromisoformat(record["edge"])
+            and _parse_hhmm(self._attrs().get("wakes_at")) == self._minute(record["edge"])
+        ):
+            self.async_write_ha_state()  # already waking: the frame holds the wake edge
             return
         edge = _next_minute(now)
         record = {**record, "wakes_at": f"{wakes:%H:%M}", "phase": "waking", "edge": edge.isoformat()}
@@ -527,17 +553,18 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
         """Put back only what the override moved and the user hasn't changed since."""
         attrs = self._attrs()
         patch: dict[str, str] = {}
-        if _parse_hhmm(attrs.get("sleeps_at")) == datetime.fromisoformat(record["sleep_edge"]).time():
+        if _parse_hhmm(attrs.get("sleeps_at")) == self._minute(record["sleep_edge"]):
             patch["sleeps_at"] = record["sleeps_at"]
         if (
             record.get("phase") == "waking"
             and record.get("wakes_at")
-            and _parse_hhmm(attrs.get("wakes_at")) == datetime.fromisoformat(record["edge"]).time()
+            and _parse_hhmm(attrs.get("wakes_at")) == self._minute(record["edge"])
         ):
             patch["wakes_at"] = record["wakes_at"]
         if patch:
             await self._async_patch_schedule(patch)
         self._store_record(None)
+        self._disarm("wake")  # the override is over; the next boundary is the edge timer's
         await self._async_write_and_refresh()
         now = dt_util.now()
         sleeps, wakes = self._device_times()

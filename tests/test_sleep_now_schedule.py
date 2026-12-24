@@ -587,6 +587,46 @@ class SleepNowTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("sleep_now", self.entry.options)
         self.assertEqual(self.scope["_later"][-1][0], self.scope["_now"] + timedelta(seconds=65))
 
+    # ── round-3 nits ─────────────────────────────────────────────────────────
+    async def test_off_again_after_a_rejected_wake_patch_requests_the_edge_again(self):
+        await self.ent.async_turn_on()
+        self.coord.apply(self.api.patches[-1])
+        self.scope["_now"] = datetime(2026, 12, 24, 14, 30, 20, tzinfo=CHICAGO)
+        self.api.error = SkylightAPIError("down")
+        with self.assertRaises(HomeAssistantError):
+            await self.ent.async_turn_off()
+        self.api.error = None
+        self.assertEqual(self.coord.data["attributes"]["wakes_at"], "06:00")  # the write-through never happened
+        self.scope["_now"] = datetime(2026, 12, 24, 14, 30, 40, tzinfo=CHICAGO)
+        await self.ent.async_turn_off()  # inside the lead window of the failed edge: not "already waking"
+        self.assertEqual(self.api.patches[-1], {"wakes_at": "14:32"})
+        self.assertEqual(self.scope["_later"][-1][0], datetime(2026, 12, 24, 14, 32, 35, tzinfo=CHICAGO))
+
+    async def test_an_off_cycle_leaves_only_the_edge_timer(self):
+        await self.ent.async_turn_on()
+        self.coord.apply(self.api.patches[-1])
+        await self.fire(0)  # the bedtime edge arms the natural wake
+        self.assertEqual(sorted(self.ent._unsub), ["wake"])
+        self.scope["_now"] = datetime(2026, 12, 24, 14, 30, 20, tzinfo=CHICAGO)
+        await self.ent.async_turn_off()
+        await self.fire(-1)
+        self.assertEqual(sorted(self.ent._unsub), ["edge"])
+
+    async def test_an_unreadable_record_is_treated_as_no_record(self):
+        self.entry.options["sleep_now"] = {"sleeps_at": "21:00", "phase": "sleeping"}  # no edge: not a record we wrote
+        await self.ent.async_added_to_hass()  # must not raise
+        self.assertEqual(self.api.patches, [])
+        self.assertEqual(self.scope["_later"][-1][0], datetime(2026, 12, 24, 21, 0, 5, tzinfo=CHICAGO))
+        self.assertIsNone(self.ent._record())
+
+    async def test_the_restore_guards_compare_on_the_minute_grid(self):
+        # every edge we write is a whole minute; a seconds-bearing edge must still match the frame's minute-precision time
+        self.entry.options["sleep_now"] = {"sleeps_at": "21:00", "wakes_at": "06:00", "phase": "waking", "edge": "2026-12-24T14:32:20-06:00", "sleep_edge": "2026-12-24T14:02:20-06:00"}
+        self.coord.apply({"sleeps_at": "14:02", "wakes_at": "14:32"})
+        self.scope["_now"] = datetime(2026, 12, 24, 14, 40, tzinfo=CHICAGO)
+        await self.ent.async_added_to_hass()
+        self.assertEqual(self.api.patches, [{"sleeps_at": "21:00", "wakes_at": "06:00"}])
+
     # ── errors ───────────────────────────────────────────────────────────────
     async def test_a_rejected_patch_is_translated_without_leaking_the_response(self):
         self.api.error = SkylightAuthError("expired")
