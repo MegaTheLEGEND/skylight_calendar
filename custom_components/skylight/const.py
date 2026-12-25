@@ -72,3 +72,6 @@ CHORE_STATUS_PENDING = "pending"
 # Statuses that count as done when *reading* the feed. Both spellings are
 # accepted so an API-version change can't silently un-tick every chore in HA.
 CHORE_COMPLETE_STATUSES = frozenset({"complete", "completed"})
+
+# Entry option holding the sleep schedule a "Sleep now" override moved aside, so it can be put back.
+SLEEP_NOW_RECORD = "sleep_now"

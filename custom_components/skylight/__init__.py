@@ -60,6 +60,7 @@ from .const import (
     PLATFORM_TIME,
     PLATFORM_TODO,
     SCAN_INTERVAL_OPTIONS,
+    SLEEP_NOW_RECORD,
 )
 from .coordinator import (
     SkylightCalendarCoordinator,
@@ -214,9 +215,14 @@ def _tokens_only_changed(
     def without_tokens(data: Mapping[str, Any]) -> dict:
         return {k: v for k, v in data.items() if k not in _TOKEN_KEYS}
 
-    return without_tokens(old_data) == without_tokens(new_data) and dict(old_options) == dict(
-        new_options
-    )
+    def without_sleep_record(options: Mapping[str, Any]) -> dict:
+        # The Sleeping switch stores the schedule it moved aside in the entry
+        # options; that is not a settings change and must not reload anything.
+        return {k: v for k, v in options.items() if k != SLEEP_NOW_RECORD}
+
+    return without_tokens(old_data) == without_tokens(new_data) and without_sleep_record(
+        old_options
+    ) == without_sleep_record(new_options)
 
 
 async def _optional_first_refresh(coordinator: Any, what: str) -> None:

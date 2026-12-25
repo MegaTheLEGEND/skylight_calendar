@@ -19,6 +19,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN
 from .coordinator import SkylightFrameCoordinator
 from .entity import SkylightDeviceEntity
+from .switch import frame_now, screen_asleep
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -129,5 +130,11 @@ class SkylightDeviceBinarySensor(SkylightDeviceEntity, BinarySensorEntity):
 
     @property
     def is_on(self) -> bool | None:
+        data = self.coordinator.data or {}
+        attrs = data.get("attributes") or {}
+        if self._key == "currently_sleeping" and (attrs.get("role") or data.get("role")) == "calendar":
+            # The flag is not the screen on a Calendar frame (#85); agree with
+            # the Sleeping switch, which reads the schedule and the clock.
+            return screen_asleep(attrs, frame_now(attrs).time())
         raw = self._raw_value
         return None if raw is None else bool(raw)

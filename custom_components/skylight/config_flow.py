@@ -57,6 +57,7 @@ from .const import (
     OAUTH_REDIRECT_URI,
     OAUTH_SCOPE,
     SCAN_INTERVAL_OPTIONS,
+    SLEEP_NOW_RECORD,
 )
 
 CONF_MFA_CODE = "mfa_code"
@@ -512,10 +513,14 @@ class SkylightOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> FlowResult:
+        options = self._entry.options
         if user_input is not None:
+            # The Sleeping switch keeps a moved-aside sleep schedule in the
+            # options; saving the poll intervals must not drop it.
+            if SLEEP_NOW_RECORD in options:
+                user_input = {**user_input, SLEEP_NOW_RECORD: options[SLEEP_NOW_RECORD]}
             return self.async_create_entry(title="", data=user_input)
 
-        options = self._entry.options
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema(

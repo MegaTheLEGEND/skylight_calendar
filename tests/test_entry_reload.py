@@ -40,6 +40,7 @@ def load_init_functions(names, assigns=()):
     module = ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[]))
     scope = {
         "DOMAIN": DOMAIN,
+        "SLEEP_NOW_RECORD": "sleep_now",
         "HomeAssistantError": HomeAssistantError,
         "HomeAssistant": object, "ConfigEntry": object,
         "Mapping": dict, "Any": object,
@@ -62,6 +63,14 @@ class TokensOnlyChangedTests(unittest.TestCase):
         old = {"frame_id": "f1", "access_token": "a1", "refresh_token": "r1"}
         new = {"frame_id": "f1", "access_token": "a2", "refresh_token": "r2"}
         self.assertTrue(self.check(old, new, {}, {}))
+
+    def test_a_sleep_now_record_in_the_options_does_not_reload(self):
+        # The Sleeping switch stores the schedule it moved aside in the entry options
+        old = {"scan_interval": 300}
+        new = {"scan_interval": 300, "sleep_now": {"sleeps_at": "21:00", "wakes_at": "06:00", "phase": "sleeping"}}
+        self.assertTrue(self.check({"a": 1}, {"a": 1}, old, new))
+        self.assertTrue(self.check({"a": 1}, {"a": 1}, new, old))
+        self.assertFalse(self.check({"a": 1}, {"a": 1}, old, {"scan_interval": 600, "sleep_now": {}}))
 
     def test_fingerprint_rotation_only(self):
         old = {"frame_id": "f1", "device_fingerprint": "fp1"}
