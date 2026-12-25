@@ -14,6 +14,7 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 from typing import Any, Callable
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from homeassistant.components.switch import SwitchEntity, SwitchEntityDescription
 from homeassistant.config_entries import ConfigEntry
@@ -181,6 +182,25 @@ def _next_minute(now: datetime) -> datetime:
     return candidate
 
 
+def frame_zone(attrs: dict) -> ZoneInfo | None:
+    """The frame's own time zone, if it reports one we can load."""
+    try:
+        return ZoneInfo(str(attrs.get("timezone") or ""))
+    except (ZoneInfoNotFoundError, ValueError):
+        return None
+
+
+def frame_now(attrs: dict) -> datetime:
+    """Now on the frame's clock; Home Assistant's if the frame doesn't say.
+
+    The frame runs its sleep schedule in its own time zone and reads the
+    times we write as local to it, so every window and edge here is computed
+    on that clock.
+    """
+    zone = frame_zone(attrs)
+    return dt_util.now(zone) if zone is not None else dt_util.now()
+
+
 def screen_asleep(attrs: dict, now: time) -> bool | None:
     """Whether a Calendar frame's screen is off right now.
 
@@ -238,6 +258,9 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
     def _attrs(self) -> dict:
         return (self.coordinator.data or {}).get("attributes") or {}
 
+    def _now(self) -> datetime:
+        return frame_now(self._attrs())
+
     def _device_times(self) -> tuple[time | None, time | None]:
         attrs = self._attrs()
         return _parse_hhmm(attrs.get("sleeps_at")), _parse_hhmm(attrs.get("wakes_at"))
@@ -247,7 +270,31 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
         if not self._uses_schedule:
             raw = self._raw_value
             return None if raw is None else bool(raw)
-        return screen_asleep(self._attrs(), dt_util.now().time())
+        attrs = self._attrs()
+        asleep = screen_asleep(attrs, frame_now(attrs).time())
+        if asleep is None:
+            return None
+        if asleep:
+            return True
+        # A sleep that is about to happen counts as on from the moment it was
+        # asked for; `pending` says when the frame will act.
+        record = self._record()
+        edge = self._pending_edge(record)
+        return bool(record is not None and record.get("phase") == "sleeping" and edge is not None)
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        if not self._uses_schedule:
+            return {}
+        edge = self._pending_edge(self._record())
+        return {"pending": edge.isoformat()} if edge is not None else {}
+
+    def _pending_edge(self, record: dict | None) -> datetime | None:
+        """The edge a transition is still waiting on, if any."""
+        if record is None:
+            return None
+        edge = datetime.fromisoformat(record["edge"])
+        return edge if self._now() < edge + self._EDGE_MARGIN else None
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         if self._uses_schedule:
@@ -388,7 +435,7 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
             int(self._retry_delay.total_seconds()),
             err,
         )
-        self._arm("edge", dt_util.now() + self._retry_delay)
+        self._arm("edge", self._now() + self._retry_delay)
         self._retry_delay = min(self._retry_delay * 2, self._RETRY_MAX)
 
     async def async_added_to_hass(self) -> None:
@@ -418,7 +465,7 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
         once an override's edge has passed.
         """
         record = self._record()
-        now = dt_util.now()
+        now = self._now()
         sleeps, wakes = self._device_times()
         if record is None:
             if sleeps is None or wakes is None:
@@ -462,7 +509,7 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
                 "Sleep mode is off on this frame, so its schedule never sleeps "
                 "the screen; turn on the Sleep mode switch first."
             )
-        now = dt_util.now()
+        now = self._now()
         sleeps, wakes = self._device_times()
         if sleeps is None or wakes is None:
             raise HomeAssistantError(
@@ -494,6 +541,9 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
                     if _in_window(now.time(), sleeps, wakes):
                         self.async_write_ha_state()  # already asleep on it
                         return
+                    if now < datetime.fromisoformat(record["sleep_edge"]) + self._EDGE_MARGIN:
+                        self.async_write_ha_state()  # the bedtime edge is still ahead: nothing to do
+                        return
                     await self._async_restore(record)  # stale: it woke by schedule
                     record = None
                     sleeps, wakes = self._device_times()
@@ -514,7 +564,7 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
         self.async_write_ha_state()
 
     async def _async_wake_now(self) -> None:
-        now = dt_util.now()
+        now = self._now()
         record = self._record()
         sleeps, wakes = self._device_times()
         asleep = (
@@ -566,7 +616,7 @@ class SkylightSleepingSwitch(SkylightDeviceEntity, SwitchEntity):
         self._store_record(None)
         self._disarm("wake")  # the override is over; the next boundary is the edge timer's
         await self._async_write_and_refresh()
-        now = dt_util.now()
+        now = self._now()
         sleeps, wakes = self._device_times()
         if sleeps is not None and wakes is not None:
             self._arm("edge", min(_next_occurrence(now, sleeps), _next_occurrence(now, wakes)))

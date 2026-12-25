@@ -20,7 +20,7 @@ import unittest
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
 from types import SimpleNamespace as NS
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from test_write_error_translation import (
     HomeAssistantError,
@@ -35,7 +35,7 @@ CHICAGO = ZoneInfo("America/Chicago")
 
 def load():
     tree = ast.parse((PKG / "switch.py").read_text(encoding="utf-8"))
-    wanted = {"_in_window", "_next_minute", "_next_occurrence", "_parse_hhmm", "screen_asleep"}
+    wanted = {"_in_window", "_next_minute", "_next_occurrence", "_parse_hhmm", "screen_asleep", "frame_now", "frame_zone"}
     nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
     nodes.append(next(c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "SkylightSleepingSwitch"))
 
@@ -79,7 +79,9 @@ def load():
         "callback": lambda fn: fn,
         "_LOGGER": NS(warning=lambda *a, **k: scope["_warnings"].append(a)),
         "_warnings": [],
-        "dt_util": NS(now=lambda: scope["_now"], as_local=lambda v: v),
+        "dt_util": NS(now=lambda tz=None: scope["_now"] if tz is None else scope["_now"].astimezone(tz), as_local=lambda v: v),
+        "ZoneInfo": ZoneInfo,
+        "ZoneInfoNotFoundError": ZoneInfoNotFoundError,
         "_now": datetime(2026, 12, 24, 14, 0, 30, tzinfo=CHICAGO),
         "_later": [],
     }
@@ -153,7 +155,7 @@ class SleepNowTests(unittest.IsolatedAsyncioTestCase):
         self.scope["_now"] = datetime(2026, 12, 24, 14, 0, 30, tzinfo=CHICAGO)
         self.scope["_later"].clear()
         self.api = FakeAPI()
-        self.coord = Coordinator({"currently_sleeping": False, "sleep_mode_on": True, "sleeps_at": "21:00", "wakes_at": "06:00"})
+        self.coord = Coordinator({"currently_sleeping": False, "sleep_mode_on": True, "sleeps_at": "21:00", "wakes_at": "06:00", "timezone": "America/Chicago"})
         self.entry = Entry()
         self.hass = Hass(self.entry)
         self.ent = self.scope["SkylightSleepingSwitch"](self.coord, self.api, "111", "Kitchen", self.entry)
@@ -586,6 +588,90 @@ class SleepNowTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.api.patches), 1)
         self.assertIn("sleep_now", self.entry.options)
         self.assertEqual(self.scope["_later"][-1][0], self.scope["_now"] + timedelta(seconds=65))
+
+    def _sensor(self):
+        tree = ast.parse((PKG / "binary_sensor.py").read_text(encoding="utf-8"))
+        cls = next(c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "SkylightDeviceBinarySensor")
+
+        class BinarySensorEntity:
+            pass
+
+        class Base:
+            def __init__(self, coordinator, api, frame_id, frame_name, key):
+                self.coordinator, self._key = coordinator, key
+
+            @property
+            def _raw_value(self):
+                return ((self.coordinator.data or {}).get("attributes") or {}).get(self._key)
+
+        scope = dict(self.scope, SkylightDeviceEntity=Base, BinarySensorEntity=BinarySensorEntity)
+        future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[future, cls], type_ignores=[])), "binary_sensor.py", "exec"), scope)  # noqa: S102
+        return scope["SkylightDeviceBinarySensor"](self.coord, self.api, "111", "Kitchen", NS(key="currently_sleeping"))
+
+    # ── co-maintainer feedback on #86 ────────────────────────────────────────
+    async def test_a_second_on_before_the_bedtime_edge_does_nothing(self):
+        # Reported on #86: a second on looked like it rescheduled the sleep
+        await self.ent.async_turn_on()
+        self.coord.apply(self.api.patches[-1])
+        self.scope["_now"] = datetime(2026, 12, 24, 14, 1, 30, tzinfo=CHICAGO)  # before the 14:02 edge
+        timers = list(self.scope["_later"])
+        await self.ent.async_turn_on()
+        self.assertEqual(self.api.patches, [{"sleeps_at": "14:02"}])  # no restore, no new bedtime
+        self.assertEqual(self.entry.options["sleep_now"]["edge"], "2026-12-24T14:02:00-06:00")
+        self.assertEqual(self.scope["_later"], timers)
+
+    async def test_the_switch_is_on_at_once_with_the_pending_edge_while_the_sensor_waits_for_the_frame(self):
+        self.scope["_now"] = datetime(2026, 12, 24, 14, 0, 30, tzinfo=CHICAGO)
+        await self.ent.async_turn_on()
+        self.assertIs(self.ent.is_on, True)  # asked for, so on from now
+        self.assertEqual(self.ent.extra_state_attributes, {"pending": "2026-12-24T14:02:00-06:00"})
+        self.coord.apply(self.api.patches[-1])
+        tree = ast.parse((PKG / "binary_sensor.py").read_text(encoding="utf-8"))
+        cls = next(c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "SkylightDeviceBinarySensor")
+
+        class BinarySensorEntity:
+            pass
+
+        class Base:
+            def __init__(self, coordinator, api, frame_id, frame_name, key):
+                self.coordinator, self._key = coordinator, key
+
+            @property
+            def _raw_value(self):
+                return ((self.coordinator.data or {}).get("attributes") or {}).get(self._key)
+
+        scope = dict(self.scope, SkylightDeviceEntity=Base, BinarySensorEntity=BinarySensorEntity)
+        future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[future, cls], type_ignores=[])), "binary_sensor.py", "exec"), scope)  # noqa: S102
+        sensor = scope["SkylightDeviceBinarySensor"](self.coord, self.api, "111", "Kitchen", NS(key="currently_sleeping"))
+        self.assertIs(sensor.is_on, False)  # the screen is still lit
+        await self.fire(0)  # the edge
+        self.assertIs(sensor.is_on, True)
+        self.assertIs(self.ent.is_on, True)
+        self.assertEqual(self.ent.extra_state_attributes, {"pending": "2026-12-24T14:02:00-06:00"})  # the frame may act a few seconds after the minute
+        self.scope["_now"] = datetime(2026, 12, 24, 14, 2, 35, tzinfo=CHICAGO)
+        self.assertEqual(self.ent.extra_state_attributes, {})  # nothing pending any more
+
+    async def test_the_schedule_runs_on_the_frame_s_clock_not_home_assistant_s(self):
+        # The frame is in Berlin; Home Assistant (and the test clock) in Chicago
+        self.coord.apply({"timezone": "Europe/Berlin"})
+        self.scope["_now"] = datetime(2026, 12, 24, 14, 0, 30, tzinfo=CHICAGO)  # 21:00 in Berlin: inside 21:00–06:00
+        self.assertIs(self.ent.is_on, True)
+        self.assertIs(self._sensor().is_on, True)  # the sensor reads the screen on the frame's clock too
+        await self.ent.async_turn_on()
+        self.assertEqual(self.api.patches, [])  # already asleep by the frame's clock
+        self.scope["_now"] = datetime(2026, 12, 24, 13, 0, 30, tzinfo=CHICAGO)  # 20:00 in Berlin
+        self.assertIs(self.ent.is_on, False)
+        await self.ent.async_turn_on()
+        self.assertEqual(self.api.patches, [{"sleeps_at": "20:02"}])  # the frame's local next minute
+        self.assertEqual(self.ent.extra_state_attributes, {"pending": "2026-12-24T20:02:00+01:00"})
+        self.assertEqual(self.scope["_later"][-1][2], "later")  # about 90 s away on the real clock
+
+    async def test_without_a_usable_frame_time_zone_home_assistant_s_clock_is_used(self):
+        self.coord.apply({"timezone": "Mars/Olympus_Mons"})
+        self.assertEqual(self.ent.extra_state_attributes, {})
+        self.assertIs(self.ent.is_on, False)  # 14:00 Chicago, outside 21:00–06:00
 
     # ── round-3 nits ─────────────────────────────────────────────────────────
     async def test_off_again_after_a_rejected_wake_patch_requests_the_edge_again(self):
