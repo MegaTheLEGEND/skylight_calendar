@@ -380,6 +380,7 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 | `skylight.get_photos` | List the photos and videos on the frame with their IDs, newest first, to find the `message_id` for `delete_photo`. Returns data. |
 | `skylight.get_events` | List events with their IDs and family members. Returns data. |
 | `skylight.get_meals` | List planned meals between two dates with slot, recipe and per-date counts. Returns data. |
+| `skylight.get_recipes` | List every recipe saved on the frame with its ID, text and meal slot, including recipes that aren't on the meal plan. Returns data. |
 | `skylight.update_event` | Change an event's title, time, notes, place or family members. |
 | `skylight.delete_event` | Permanently delete one event. |
 | `skylight.create_chore` | Add a chore for one or more family members. Skylight creates one chore per person. |
@@ -395,7 +396,7 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 | `skylight.redeem_reward` | Spend a family member's stars on a reward. |
 | `skylight.add_stars` | Give stars to family members (by name with `who`, or by `category_ids`) without a chore, like the app's Give stars. |
 | `skylight.remove_stars` | Take stars away from family members. Skylight only allows this with a Calendar Plus subscription; the integration checks first and refuses with a clear message instead of Skylight's rejection. |
-| `skylight.create_recipe` | Add a recipe to the meal planner. |
+| `skylight.create_recipe` | Add a recipe to the meal planner. Returns the new `recipe_id` if you ask for a response. |
 | `skylight.plan_meal` | Put a recipe in a meal slot on a given day. |
 | `skylight.add_recipe_to_grocery_list` | Add a recipe's ingredients to the default grocery list. |
 
@@ -621,6 +622,34 @@ response_variable: dinners
 ```
 
 `dinners.meals` is a list; `dinners.by_date["2026-12-22"]` is how many meals land on that day.
+
+### Reading the recipe box
+
+`skylight.get_recipes` returns every saved recipe, whether or not it is on the meal plan. `query` filters by name and `slot` by the frame's own label, both case-insensitively.
+
+```yaml
+action: skylight.get_recipes
+data:
+  slot: dinner
+response_variable: box
+```
+
+`box.recipes` is a list sorted by name. Each recipe has `recipe_id`, `summary` (its name), `description` (ingredients and steps as one text), `meal_category_id` and `slot`.
+
+`skylight.create_recipe` returns the new `recipe_id`, so one script can create a recipe and plan it:
+
+```yaml
+- action: skylight.create_recipe
+  data:
+    summary: Tomato soup
+    description: "Ingredients:\n- 6 tomatoes\n- 1 onion"
+  response_variable: created
+- action: skylight.plan_meal
+  data:
+    date: "2026-12-22"
+    meal_category_id: "1234567"   # your frame's Dinner slot
+    recipe_id: "{{ created.recipe_id }}"
+```
 
 ```yaml
 action: skylight.update_event

@@ -57,7 +57,7 @@ class SkylightAuthError(Exception): pass
 def load_exact_nodes():
     target = SOURCE / 'custom_components/skylight/__init__.py'
     tree = ast.parse(target.read_text(encoding='utf-8'))
-    function_names = {'_resolve_entry', '_resolve_assignees', '_async_authorize_frame_write', '_make_write_handler', '_async_register_services', '_event_window', '_create_event', '_update_event', '_delete_event', '_get_events', '_event_category_ids', '_source_calendar_list', '_resolve_calendar', '_calendar_target', '_get_calendars', '_get_rewards', '_reward_category_id', '_create_chore', '_update_chore', '_complete_chore', '_create_task', '_create_list', '_delete_list', '_delete_chore', '_create_reward', '_redeem_reward', '_star_recipients', '_add_stars', '_remove_stars', '_create_recipe', '_plan_meal', '_add_recipe_to_grocery', '_delete_photo', '_get_photos'}
+    function_names = {'_resolve_entry', '_resolve_assignees', '_async_authorize_frame_write', '_make_write_handler', '_async_register_services', '_event_window', '_create_event', '_update_event', '_delete_event', '_get_events', '_event_category_ids', '_source_calendar_list', '_resolve_calendar', '_calendar_target', '_get_calendars', '_get_rewards', '_reward_category_id', '_create_chore', '_update_chore', '_complete_chore', '_create_task', '_create_list', '_delete_list', '_delete_chore', '_create_reward', '_redeem_reward', '_star_recipients', '_add_stars', '_remove_stars', '_create_recipe', '_plan_meal', '_add_recipe_to_grocery', '_delete_photo', '_get_photos', '_get_recipes'}
     nodes = []
     for node in tree.body:
         if (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (node.name in function_names or node.name == '_list_color')) or (
@@ -66,11 +66,11 @@ def load_exact_nodes():
             nodes.append(node)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if any(isinstance(t, ast.Name) and (t.id.startswith('SERVICE_') or t.id in {'_ALLOWED_EXTS', '_WRITE_SERVICES', '_ALL_SERVICES', 'REDEEMED_WINDOW'}) for t in targets):
+            if any(isinstance(t, ast.Name) and (t.id.startswith('SERVICE_') or t.id in {'_ALLOWED_EXTS', '_WRITE_SERVICES', '_WRITE_SERVICES_WITH_RESPONSE', '_ALL_SERVICES', 'REDEEMED_WINDOW'}) for t in targets):
                 nodes.append(node)
     future = ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0)
     module = ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[]))
-    scope = {'re': re, 'math': math, 'DOMAIN': 'skylight', 'POLICY_CONTROL': 'control', 'CHORE_COMPLETE_STATUSES': frozenset({'complete', 'completed'}), '_frame_plus': __import__('test_api_http').load_api_module()._frame_plus, 'HomeAssistantError': HomeAssistantError, 'Unauthorized': Unauthorized, 'UnknownUser': UnknownUser, 'SkylightAPIError': SkylightAPIError, 'SkylightAuthError': SkylightAuthError, 'raise_write_error': load_raise_write_error(HomeAssistantError), 'date': date, 'timedelta': __import__('datetime').timedelta, 'datetime': datetime, 'SupportsResponse': NS(ONLY='only'), 'dt_util': NS(now=lambda: datetime(2025,1,1), get_default_time_zone=lambda: 'UTC'), 'mimetypes': mimetypes,            '_LOGGER': logging.getLogger('offline'), 'asyncio': __import__('asyncio'), 'split_chore_uid': load_chore_ids().split_chore_uid}
+    scope = {'re': re, 'math': math, 'DOMAIN': 'skylight', 'POLICY_CONTROL': 'control', 'CHORE_COMPLETE_STATUSES': frozenset({'complete', 'completed'}), '_frame_plus': __import__('test_api_http').load_api_module()._frame_plus, 'HomeAssistantError': HomeAssistantError, 'Unauthorized': Unauthorized, 'UnknownUser': UnknownUser, 'SkylightAPIError': SkylightAPIError, 'SkylightAuthError': SkylightAuthError, 'raise_write_error': load_raise_write_error(HomeAssistantError), 'date': date, 'timedelta': __import__('datetime').timedelta, 'datetime': datetime, 'SupportsResponse': NS(ONLY='only', OPTIONAL='optional', NONE='none'), 'dt_util': NS(now=lambda: datetime(2025,1,1), get_default_time_zone=lambda: 'UTC'), 'mimetypes': mimetypes,            '_LOGGER': logging.getLogger('offline'), 'asyncio': __import__('asyncio'), 'split_chore_uid': load_chore_ids().split_chore_uid}
     for node in ast.walk(module):
         if isinstance(node, ast.Name) and node.id.endswith('_SCHEMA'):
             scope[node.id] = object()
@@ -169,13 +169,13 @@ class RegistrationTests(unittest.IsolatedAsyncioTestCase):
 
     def test_registration_inventory_and_idempotence(self):
         rig = Rig(self.scope)
-        # get_events, get_rewards, get_calendars and get_photos are read-only (response actions), so they aren't in the write inventory.
-        self.assertEqual(set(name for domain, name in rig.hass.services.handlers), set(EXPECTED_METHODS) | {'get_events', 'get_meals', 'get_rewards', 'get_calendars', 'get_photos'})
+        # get_events, get_meals, get_recipes, get_rewards, get_calendars and get_photos are read-only (response actions), so they aren't in the write inventory.
+        self.assertEqual(set(name for domain, name in rig.hass.services.handlers), set(EXPECTED_METHODS) | {'get_events', 'get_meals', 'get_recipes', 'get_rewards', 'get_calendars', 'get_photos'})
         self.assertEqual(len(self.scope['_WRITE_SERVICES']), len(EXPECTED_METHODS) - 1)
         before = dict(rig.hass.services.handlers)
         rig.scope['_async_register_services'](rig.hass)
         self.assertEqual(before, rig.hass.services.handlers)
-        self.assertEqual(len(rig.hass.services.schemas), len(EXPECTED_METHODS) + 5)
+        self.assertEqual(len(rig.hass.services.schemas), len(EXPECTED_METHODS) + 6)
 
     def test_registry_key_uses_actual_aggregate_calendar_constructor(self):
         tree = ast.parse((SOURCE / 'custom_components/skylight/calendar.py').read_text(encoding='utf-8'))
