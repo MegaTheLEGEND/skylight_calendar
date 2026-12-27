@@ -13,7 +13,8 @@ import unittest
 from types import SimpleNamespace as NS
 from typing import Any
 
-from test_api_http import load_api_module
+import test_api_http
+from test_api_http import load_api_module, web
 from test_get_meals import PKG
 from test_get_meals import load_scope as load_meal_scope
 from test_service_authorization import (
@@ -161,11 +162,41 @@ class CreateRecipeTests(unittest.IsolatedAsyncioTestCase):
     async def test_a_numeric_id_is_text_like_every_other_id(self):
         self.assertEqual(await self.create_recipe(FakeAPI({"data": {"id": 7}}), "f", {"summary": "Rice"}), {"recipe_id": "7"})
 
+    async def test_a_reply_that_wraps_the_recipe_in_a_list_is_read(self):
+        # POST …/meals/sittings answers {"data": [<sitting>]}, so read that shape too.
+        self.assertEqual(await self.create_recipe(FakeAPI({"data": [{"id": "7"}]}), "f", {"summary": "Rice"}), {"recipe_id": "7"})
+
     async def test_a_reply_without_an_id_is_not_a_failure(self):
         # The recipe exists by then; an error would invite a duplicate.
-        for reply in (None, {}, [], "x", {"data": None}, {"data": []}, {"data": {"id": None}}):
+        for reply in (None, {}, [], "x", {"data": None}, {"data": []}, {"data": ["x"]}, {"data": {"id": None}}):
             with self.subTest(reply=reply):
                 self.assertEqual(await self.create_recipe(FakeAPI(reply), "f", {"summary": "Rice"}), {"recipe_id": None})
+
+
+@unittest.skipIf(web is None, "aiohttp not installed")
+class RecipesOverHttpTests(unittest.IsolatedAsyncioTestCase):
+    """The actions through the real client, down to the request on the wire."""
+
+    # Through the module: a test class imported by name would run here as well.
+    asyncSetUp = test_api_http.ApiHttpTests.asyncSetUp
+    asyncTearDown = test_api_http.ApiHttpTests.asyncTearDown
+
+    async def test_the_box_is_one_get_with_the_slots_included(self):
+        out = await load_scope()["_get_recipes"](self.api, "f1", {"slot": "dinner"})
+        self.assertEqual(out["recipes"], [{"recipe_id": "7654321", "summary": "Tomato soup", "description": "",
+                                           "meal_category_id": "1234567", "slot": "Dinner"}])
+        self.assertEqual(self.log, [("GET", "/api/frames/f1/meals/recipes?include=meal_category", None, "Bearer access")])
+
+    async def test_a_create_posts_once_and_returns_the_id(self):
+        out = await load_scope()["_create_recipe"](self.api, "f1", {"summary": "Rice", "meal_category_id": "1234567"})
+        self.assertEqual(out, {"recipe_id": "7654322"})
+        self.assertEqual(self.log, [("POST", "/api/frames/f1/meals/recipes",
+                                     {"summary": "Rice", "description": None, "meal_category_id": "1234567"}, "Bearer access")])
+
+    async def test_a_rejected_create_raises_and_is_not_retried(self):
+        with self.assertRaises(self.mod.SkylightAPIError):
+            await load_scope()["_create_recipe"](self.api, "f1", {"summary": " "})
+        self.assertEqual(len(self.log), 1)
 
 
 class ServiceTests(unittest.IsolatedAsyncioTestCase):
@@ -214,6 +245,24 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         out = await self.call(rig, "create_recipe", summary="Rice")
         self.assertEqual(set(out), {"recipe_id"})
         self.assertEqual([e[0] for e in rig.effects()], ["api", "refresh"])
+
+    async def test_a_rejected_create_is_an_error_without_a_refresh(self):
+        rig = self.rig(None, allowed={"calendar.a"})
+
+        async def refuse(*_):
+            raise SkylightAPIError("422")
+
+        # The handler closed over the action at registration, so register again.
+        rig.hass.services.handlers.clear()
+        rig.scope["_WRITE_SERVICES"] = tuple(
+            (name, schema, key, refuse if name == "create_recipe" else action)
+            for name, schema, key, action in rig.scope["_WRITE_SERVICES"]
+        )
+        rig.scope["_async_register_services"](rig.hass)
+        with self.assertRaises(HomeAssistantError) as ctx:
+            await self.call(rig, "create_recipe", summary="Rice")
+        self.assertIn("skylight.create_recipe", str(ctx.exception))
+        self.assertEqual(rig.effects(), [])
 
     async def test_other_write_services_still_return_nothing(self):
         rig = self.rig(None, allowed={"calendar.a"})

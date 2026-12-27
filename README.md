@@ -643,6 +643,7 @@ response_variable: box
   data:
     summary: Tomato soup
     description: "Ingredients:\n- 6 tomatoes\n- 1 onion"
+    meal_category_id: "1234567"   # your frame's Dinner slot
   response_variable: created
 - action: skylight.plan_meal
   data:

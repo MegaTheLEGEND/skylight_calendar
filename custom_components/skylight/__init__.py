@@ -1460,6 +1460,8 @@ async def _create_recipe(api: SkylightAPI, frame_id: str, data: Mapping[str, Any
         meal_category_id=data.get("meal_category_id"),
     )
     row = created.get("data") if isinstance(created, dict) else None
+    if isinstance(row, list):  # as Skylight answers a planned meal
+        row = row[0] if row else None
     recipe_id = row.get("id") if isinstance(row, dict) else None
     return {"recipe_id": None if recipe_id is None else str(recipe_id)}
 

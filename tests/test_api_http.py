@@ -107,6 +107,24 @@ def fake_skylight(log):
             return web.json_response(docs[mid])
         return web.json_response({"error": "not_found"}, status=404)
 
+    async def recipes(request):
+        # Row shape as the web app receives it (2026-12-27); one page, no meta.
+        log.append((request.method, request.path_qs, None, request.headers.get("Authorization")))
+        return web.json_response({
+            "data": [{"id": "7654321", "type": "meal_recipe",
+                      "attributes": {"summary": "Tomato soup", "description": None},
+                      "relationships": {"meal_category": {"data": {"id": "1234567", "type": "meal_category"}}}}],
+            "included": [{"id": "1234567", "type": "meal_category", "attributes": {"label": "Dinner"}}],
+        })
+
+    async def create_recipe(request):
+        # The live reply to a create is not yet verified; this is the usual JSON:API document.
+        body = await request.json()
+        log.append((request.method, request.path_qs, body, request.headers.get("Authorization")))
+        if not body["summary"].strip():
+            return web.json_response({"errors": {"summary": ["can't be blank"]}}, status=422)
+        return web.json_response({"data": {"id": "7654322", "type": "meal_recipe", "attributes": {"summary": body["summary"]}}}, status=201)
+
     async def delete_message(request):
         # The website's delete for an uploaded photo (captured 2026-12-14):
         # DELETE on the message resource. "gone" answers like an endpoint
@@ -174,6 +192,8 @@ def fake_skylight(log):
     app.router.add_get("/api/frames/{frame}/messages/{id}", message_details)
     app.router.add_get("/api/frames/{frame}/messages", messages)
     app.router.add_post("/api/frames/{frame}/lists", create_list)
+    app.router.add_get("/api/frames/{frame}/meals/recipes", recipes)
+    app.router.add_post("/api/frames/{frame}/meals/recipes", create_recipe)
     app.router.add_put("/api/frames/{frame}/lists/{list}", update_list)
 
     async def html(request):
