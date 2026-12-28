@@ -5,8 +5,8 @@ Kept free of Home Assistant imports so the offline tests can load it directly.
 
 from __future__ import annotations
 
-from datetime import date, time
 import re
+from datetime import date, time
 from typing import NamedTuple
 
 # Occurrence suffix after the series id: a date, plus a time of day for chores

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import time as dt_time
 import logging
+from datetime import time as dt_time
 
 from homeassistant.components.time import TimeEntity, TimeEntityDescription
 from homeassistant.config_entries import ConfigEntry
@@ -11,8 +11,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from .const import DOMAIN
 from .buddy import SkylightBuddyEntity, add_new_entities, parse_hhmm
+from .const import DOMAIN
 from .entity import SkylightDeviceEntity
 
 _LOGGER = logging.getLogger(__name__)

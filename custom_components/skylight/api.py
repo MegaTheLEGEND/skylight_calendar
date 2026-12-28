@@ -97,7 +97,9 @@ def _sigv4_sign(
         else ""
     )
 
-    canonical_request = "\n".join(
+    # Kept as a join on purpose: FLY002's rewrite is an unsafe fix, and this is
+    # the same SigV4 canonical request aws-sdk-js sends — wire-proven.
+    canonical_request = "\n".join(  # noqa: FLY002
         [method, path, canonical_qs, canonical_headers, signed_headers_str, payload_hash]
     )
     credential_scope = f"{date_stamp}/{region}/{service}/aws4_request"
