@@ -118,7 +118,7 @@ def fake_skylight(log):
         })
 
     async def create_recipe(request):
-        # The live reply to a create is not yet verified; this is the usual JSON:API document.
+        # The live reply to a create, wire-verified 2026-12-28: a JSON:API document with a single data object.
         body = await request.json()
         log.append((request.method, request.path_qs, body, request.headers.get("Authorization")))
         if not body["summary"].strip():

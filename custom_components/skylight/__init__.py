@@ -1042,7 +1042,8 @@ async def _get_recipes(api: SkylightAPI, frame_id: str, data: Mapping[str, Any])
 
     The meal sensors and ``get_meals`` only carry recipes that are on the plan;
     this lists the whole recipe box, with the ``recipe_id`` that ``plan_meal``
-    and ``add_recipe_to_grocery_list`` need. Skylight sends it in one response.
+    and ``add_recipe_to_grocery_list`` need. Skylight sends it in one response
+    (no ``meta``; wire-verified 2026-12-28 on an 86-recipe box), so nothing pages.
     """
     query = (data.get("query") or "").strip().casefold()
     wanted = (data.get("slot") or "").strip().casefold()
@@ -1451,7 +1452,10 @@ async def _create_recipe(api: SkylightAPI, frame_id: str, data: Mapping[str, Any
 
     By the time the reply is read the recipe exists, so a reply without an ID
     is ``None`` rather than an error: an error would invite a retry, and the
-    retry would make a second copy.
+    retry would make a second copy. On the wire (2026-12-28) Skylight answers a
+    create with a single ``data`` object carrying the new id; a recipe without
+    a slot is refused outright (400, "categoryless recipes"), so callers pass
+    ``meal_category_id`` in practice.
     """
     created = await api.create_recipe(
         frame_id,
@@ -1460,7 +1464,7 @@ async def _create_recipe(api: SkylightAPI, frame_id: str, data: Mapping[str, Any
         meal_category_id=data.get("meal_category_id"),
     )
     row = created.get("data") if isinstance(created, dict) else None
-    if isinstance(row, list):  # as Skylight answers a planned meal
+    if isinstance(row, list):  # guard only: a list-shaped reply, as planned meals come
         row = row[0] if row else None
     recipe_id = row.get("id") if isinstance(row, dict) else None
     return {"recipe_id": None if recipe_id is None else str(recipe_id)}

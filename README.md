@@ -652,6 +652,8 @@ response_variable: box
     recipe_id: "{{ created.recipe_id }}"
 ```
 
+Pass `meal_category_id` even though the action lists it as optional: Skylight refuses a recipe without a slot (`API version does not support categoryless recipes`). The reply is Skylight's own create response, which carries the new record; should it ever arrive without an ID, `recipe_id` is `null` rather than an error — the recipe already exists by then, and an error would invite a retry that creates a second copy.
+
 ```yaml
 action: skylight.update_event
 data:
