@@ -274,6 +274,7 @@ SERVICE_UPDATE_EVENT = "update_event"
 SERVICE_DELETE_EVENT = "delete_event"
 SERVICE_GET_EVENTS = "get_events"
 SERVICE_GET_MEALS = "get_meals"
+SERVICE_GET_RECIPES = "get_recipes"
 SERVICE_GET_REWARDS = "get_rewards"
 SERVICE_GET_CALENDARS = "get_calendars"
 SERVICE_GET_PHOTOS = "get_photos"
@@ -413,6 +414,14 @@ GET_MEALS_SCHEMA = vol.Schema(
     {
         vol.Optional("start"): cv.date,
         vol.Optional("end"): cv.date,
+        vol.Optional("slot"): cv.string,
+        **_FRAME_ID_FIELD,
+    }
+)
+
+GET_RECIPES_SCHEMA = vol.Schema(
+    {
+        vol.Optional("query"): cv.string,
         vol.Optional("slot"): cv.string,
         **_FRAME_ID_FIELD,
     }
@@ -662,7 +671,9 @@ def _resolve_entry(hass: HomeAssistant, target_frame: str | None) -> dict:
 # dispatcher in _make_write_handler owns entry resolution, error translation and
 # the follow-up coordinator refresh, so these stay one call each.
 
-ServiceAction = Callable[[SkylightAPI, str, Mapping[str, Any]], Awaitable[None]]
+ServiceAction = Callable[
+    [SkylightAPI, str, Mapping[str, Any]], Awaitable[ServiceResponse]
+]
 
 
 async def _resolve_assignees(
@@ -1024,6 +1035,44 @@ async def _get_meals(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -
         meals.append(entry)
     meals.sort(key=lambda e: (e["dates"][0] if e["dates"] else "", e["slot"]))
     return {"meals": meals, "by_slot": by_slot, "by_date": dict(sorted(by_date.items()))}
+
+
+async def _get_recipes(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> dict:
+    """Every recipe saved on the frame, planned or not (read-only).
+
+    The meal sensors and ``get_meals`` only carry recipes that are on the plan;
+    this lists the whole recipe box, with the ``recipe_id`` that ``plan_meal``
+    and ``add_recipe_to_grocery_list`` need. Skylight sends it in one response
+    (no ``meta``; wire-verified 2026-12-28 on an 86-recipe box), so nothing pages.
+    """
+    query = (data.get("query") or "").strip().casefold()
+    wanted = (data.get("slot") or "").strip().casefold()
+    raw = await api.get_recipes(frame_id)
+    rows = _data_rows(raw, "meals/recipes")
+    cats, _ = _meal_included_maps({"meals_included": raw.get("included")})
+    recipes: list[dict[str, Any]] = []
+    for row in rows:
+        if row.get("id") is None:
+            continue
+        attrs = _attrs_of(row)
+        summary = str(attrs.get("summary") or "")
+        category_id = _meal_category_id(row)
+        slot = str(_attrs_of(cats.get(category_id or "")).get("label") or "")
+        if query and query not in summary.casefold():
+            continue
+        if wanted and wanted not in (slot.casefold(), (category_id or "").casefold()):
+            continue
+        recipes.append(
+            {
+                "recipe_id": str(row["id"]),
+                "summary": summary,
+                "description": attrs.get("description") or "",
+                "meal_category_id": category_id,
+                "slot": slot,
+            }
+        )
+    recipes.sort(key=lambda r: (r["summary"].casefold(), r["recipe_id"]))
+    return {"recipes": recipes}
 
 
 def _reward_category_id(reward: Mapping[str, Any]) -> str:
@@ -1398,13 +1447,27 @@ async def _remove_stars(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]
     )
 
 
-async def _create_recipe(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> None:
-    await api.create_recipe(
+async def _create_recipe(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> dict:
+    """Create a recipe and return its ID, ready for ``plan_meal``.
+
+    By the time the reply is read the recipe exists, so a reply without an ID
+    is ``None`` rather than an error: an error would invite a retry, and the
+    retry would make a second copy. On the wire (2026-12-28) Skylight answers a
+    create with a single ``data`` object carrying the new id; a recipe without
+    a slot is refused outright (400, "categoryless recipes"), so callers pass
+    ``meal_category_id`` in practice.
+    """
+    created = await api.create_recipe(
         frame_id,
         summary=data["summary"],
         description=data.get("description"),
         meal_category_id=data.get("meal_category_id"),
     )
+    row = created.get("data") if isinstance(created, dict) else None
+    if isinstance(row, list):  # guard only: a list-shaped reply, as planned meals come
+        row = row[0] if row else None
+    recipe_id = row.get("id") if isinstance(row, dict) else None
+    return {"recipe_id": None if recipe_id is None else str(recipe_id)}
 
 
 async def _plan_meal(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> None:
@@ -1449,10 +1512,14 @@ _WRITE_SERVICES: tuple[tuple[str, vol.Schema, str, ServiceAction], ...] = (
     ),
 )
 
+# Write services that return data when the caller asks for it.
+_WRITE_SERVICES_WITH_RESPONSE = frozenset({SERVICE_CREATE_RECIPE})
+
 _ALL_SERVICES = (
     SERVICE_UPLOAD_MEDIA,
     SERVICE_GET_EVENTS,
     SERVICE_GET_MEALS,
+    SERVICE_GET_RECIPES,
     SERVICE_GET_REWARDS,
     SERVICE_GET_CALENDARS,
     SERVICE_GET_PHOTOS,
@@ -1495,11 +1562,11 @@ def _make_write_handler(
 ):
     """Wrap a service action with entry resolution, error mapping and a refresh."""
 
-    async def _handler(call: ServiceCall) -> None:
+    async def _handler(call: ServiceCall) -> ServiceResponse:
         entry_data = _resolve_entry(hass, call.data.get("frame_id"))
         await _async_authorize_frame_write(hass, call, entry_data["frame_id"])
         try:
-            await action(entry_data["api"], entry_data["frame_id"], call.data)
+            response = await action(entry_data["api"], entry_data["frame_id"], call.data)
         except (SkylightAPIError, SkylightAuthError) as err:
             raise_write_error(
                 err,
@@ -1509,6 +1576,7 @@ def _make_write_handler(
         coordinator = entry_data.get(coordinator_key)
         if coordinator is not None:
             await coordinator.async_request_refresh()
+        return response
 
     return _handler
 
@@ -1629,6 +1697,11 @@ def _async_register_services(hass: HomeAssistant) -> None:
             name,
             _make_write_handler(hass, coordinator_key, action),
             schema=schema,
+            supports_response=(
+                SupportsResponse.OPTIONAL
+                if name in _WRITE_SERVICES_WITH_RESPONSE
+                else SupportsResponse.NONE
+            ),
         )
 
     async def _handle_get_events(call: ServiceCall) -> ServiceResponse:
@@ -1663,6 +1736,23 @@ def _async_register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(
         DOMAIN, SERVICE_GET_MEALS, _handle_get_meals,
         schema=GET_MEALS_SCHEMA, supports_response=SupportsResponse.ONLY,
+    )
+
+    async def _handle_get_recipes(call: ServiceCall) -> ServiceResponse:
+        entry_data = _resolve_entry(hass, call.data.get("frame_id"))
+        await _async_authorize_frame_write(hass, call, entry_data["frame_id"])
+        try:
+            return await _get_recipes(entry_data["api"], entry_data["frame_id"], call.data)
+        except (SkylightAPIError, SkylightAuthError) as err:
+            raise_write_error(
+                err,
+                auth_action="fetching recipes",
+                api_message=f"Skylight rejected {DOMAIN}.get_recipes: {err}",
+            )
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_GET_RECIPES, _handle_get_recipes,
+        schema=GET_RECIPES_SCHEMA, supports_response=SupportsResponse.ONLY,
     )
 
     async def _handle_get_rewards(call: ServiceCall) -> ServiceResponse:

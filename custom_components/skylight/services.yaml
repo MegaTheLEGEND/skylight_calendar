@@ -248,6 +248,26 @@ get_meals:
         text: {}
     frame_id: *frame_id
 
+get_recipes:
+  name: Get recipes
+  description: >-
+    List every recipe saved on the frame with its ID, text and meal slot, including recipes that aren't on the meal plan.
+  fields:
+    query:
+      name: Name contains
+      description: >-
+        Only recipes whose name contains this text (case-insensitive).
+      example: Pasta
+      selector:
+        text: {}
+    slot:
+      name: Slot
+      description: >-
+        Only recipes in this slot, by its label on the frame (Breakfast, Dinner, …) or its category ID. Case-insensitive.
+      selector:
+        text: {}
+    frame_id: *frame_id
+
 get_rewards:
   name: Get rewards
   description: >-
@@ -688,7 +708,7 @@ remove_stars:
 
 create_recipe:
   name: Create recipe
-  description: Add a recipe to the frame's meal planner.
+  description: Add a recipe to the frame's meal planner. Can return the new recipe's ID.
   fields:
     summary:
       name: Name
