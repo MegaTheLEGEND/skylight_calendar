@@ -29,20 +29,20 @@ ROOT = Path(__file__).resolve().parents[1]
 PKG_DIR = ROOT / "custom_components/skylight"
 
 
+LIB_DIR = PKG_DIR / "lib"
+
+
 def load_api_module():
-    """Import const.py and api.py as a package without running __init__.py."""
-    name = "_skylight_offline"
-    if f"{name}.api" in sys.modules:
-        return sys.modules[f"{name}.api"]
-    pkg = types.ModuleType(name)
-    pkg.__path__ = [str(PKG_DIR)]
-    sys.modules[name] = pkg
-    for sub in ("const", "api"):
-        spec = importlib.util.spec_from_file_location(f"{name}.{sub}", PKG_DIR / f"{sub}.py")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[f"{name}.{sub}"] = module
-        spec.loader.exec_module(module)
-    return sys.modules[f"{name}.api"]
+    """The vendored client module (skylight_api.client), imported for real.
+
+    The integration ships the library under lib/ (see lib/VENDORED.md) and its
+    tests read the same names the component does. The package imports nothing
+    but the standard library and aiohttp — never Home Assistant — so no
+    AST shim is needed for it; the shims stay for the HA-dependent modules.
+    """
+    if str(LIB_DIR) not in sys.path:
+        sys.path.insert(0, str(LIB_DIR))
+    return importlib.import_module("skylight_api.client")
 
 
 # Chores the fake frame knows: series id -> how its occurrences are keyed.
@@ -374,29 +374,29 @@ class ApiHttpTests(unittest.IsolatedAsyncioTestCase):
             self.assertRegex(str(ctx.exception), r"→ 4\d\d:")
 
     async def test_delete_photo_deletes_the_message_resource(self):
-        await self.api.delete_message("f1", "1111111")
+        await self.api.delete_photo("f1", "1111111")
         self.assertEqual(self.log[0][:3], ("DELETE", "/api/frames/f1/messages/1111111", None))
         self.assertEqual(self.log[0][3], "Bearer access")
 
     async def test_delete_tolerates_an_empty_response(self):
         # Like delete_list / delete_chore: no payload is expected back.
-        self.assertIsNone(await self.api.delete_message("f1", "gone"))
+        self.assertIsNone(await self.api.delete_photo("f1", "gone"))
 
     async def test_a_traversal_message_id_never_becomes_a_request(self):
         with self.assertRaises(self.mod.SkylightAPIError) as ctx:
-            await self.api.delete_message("f1", "../../frames/other/messages/1")
+            await self.api.delete_photo("f1", "../../frames/other/messages/1")
         self.assertIn("not an identifier", str(ctx.exception))
         self.assertEqual(self.log, [])
 
     async def test_messages_feed_starts_at_the_first_page(self):
-        resp = await self.api.get_messages("f1")
+        resp = await self.api.get_photos("f1")
         self.assertEqual(self.log[0][:2], ("GET", "/api/frames/f1/messages"))
         self.assertEqual(self.log[0][2], {"page_token": "__START__"})
         self.assertEqual([item["id"] for item in resp["data"]], ["1111111", "2222222"])
         self.assertEqual(resp["meta"]["next_page_token"], "t2")
 
     async def test_messages_feed_follows_the_page_token(self):
-        resp = await self.api.get_messages("f1", "t2")
+        resp = await self.api.get_photos("f1", "t2")
         self.assertEqual(self.log[0][2], {"page_token": "t2"})
         self.assertEqual([item["id"] for item in resp["data"]], ["3333333"])
         self.assertFalse(resp["meta"]["has_next"])
@@ -683,27 +683,27 @@ class GetMessageHttpTests(unittest.IsolatedAsyncioTestCase):
         await self.runner.cleanup()
 
     async def test_returns_the_rows_attributes_and_builds_the_path_through_the_id_guard(self):
-        attrs = await self.api.get_message("f1", "1111111")
+        attrs = await self.api.get_photo("f1", "1111111")
         self.assertEqual(attrs, {"caption": "Sunday brunch", "sender_name": "Grandma"})
         self.assertEqual([e[:2] for e in self.log if e[1].endswith("/messages/1111111")], [("GET", "/api/frames/f1/messages/1111111")])
 
     async def test_an_unsafe_message_id_is_refused_before_any_request(self):
         for bad in ("../frames/other/messages/1", "..", "1?x=1"):
             with self.subTest(id=bad), self.assertRaises(self.mod.SkylightAPIError) as ctx:
-                await self.api.get_message("f1", bad)
+                await self.api.get_photo("f1", bad)
             self.assertIn("not an identifier", str(ctx.exception))
         self.assertEqual(self.log, [])
 
     async def test_a_200_without_an_attributes_object_is_an_api_error(self):
         for mid in ("odd-none", "odd-str", "odd-attrs-str", "odd-attrs-none", "odd-empty"):
             with self.subTest(id=mid), self.assertRaises(self.mod.SkylightAPIError) as ctx:
-                await self.api.get_message("f1", mid)
+                await self.api.get_photo("f1", mid)
             self.assertIn("unexpected shape", str(ctx.exception))
             self.assertNotIn("x", str(ctx.exception).split("shape")[-1])  # described, never echoed
 
     async def test_a_404_is_an_api_error_naming_the_status(self):
         with self.assertRaises(self.mod.SkylightAPIError) as ctx:
-            await self.api.get_message("f1", "9999999")
+            await self.api.get_photo("f1", "9999999")
         self.assertIn("404", str(ctx.exception))
 
 

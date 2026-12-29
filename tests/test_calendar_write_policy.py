@@ -358,7 +358,7 @@ class RecurringWritePolicyTests(unittest.TestCase):
         pkg = types.ModuleType("_skylight_cal_real")
         pkg.__path__ = [str(SOURCE.parent)]
         sys.modules["_skylight_cal_real"] = pkg
-        for name in ("const", "api", "errors", "coordinator", "calendar"):
+        for name in ("const", "errors", "coordinator", "calendar"):  # api.py is the vendored lib now
             spec = importlib.util.spec_from_file_location(f"_skylight_cal_real.{name}", SOURCE.parent / f"{name}.py")
             module = importlib.util.module_from_spec(spec)
             sys.modules[f"_skylight_cal_real.{name}"] = module

@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import types
+import sys
 import re
 import unittest
 from pathlib import Path
@@ -22,7 +24,10 @@ PKG = ROOT / "custom_components/skylight"
 
 
 def load_const():
-    spec = importlib.util.spec_from_file_location("skylight_const_r2", PKG / "const.py")
+    pkg = types.ModuleType("skylight_const_pkg_r2")
+    pkg.__path__ = [str(PKG)]  # const.py re-exports the wire constants from lib/, a sibling package
+    sys.modules[pkg.__name__] = pkg
+    spec = importlib.util.spec_from_file_location(f"{pkg.__name__}.const", PKG / "const.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -166,9 +171,9 @@ class LatestPhotoCacheTests(unittest.TestCase):
 
 class TokenRedactionTests(unittest.TestCase):
     def test_no_token_response_is_embedded_in_exception_text(self):
-        src = (PKG / "api.py").read_text(encoding="utf-8")
+        src = (PKG / "lib" / "skylight_api" / "client.py").read_text(encoding="utf-8")
         self.assertNotIn("{data}", src)
-        self.assertEqual(src.count("(keys: {sorted(data)"), 2)
+        self.assertEqual(src.count("(keys: {sorted(data)"), 3)  # the vendored client guards one more site
 
     def test_token_values_never_reach_config_flow_logs(self):
         # The config flow logs the exception text verbatim, so keeping tokens

@@ -22,9 +22,9 @@ from homeassistant.helpers.update_coordinator import (
     UpdateFailed,
 )
 
-from .api import SkylightAPI, SkylightAPIError, SkylightAuthError
 from .const import DOMAIN, FRAME_SCAN_INTERVAL
 from .errors import raise_write_error
+from .lib.skylight_api import SkylightAPI, SkylightAPIError, SkylightAuthError
 
 _LOGGER = logging.getLogger(__name__)
 

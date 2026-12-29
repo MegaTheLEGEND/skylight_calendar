@@ -29,13 +29,6 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 
-from .api import (
-    SkylightAPI,
-    SkylightAPIError,
-    SkylightAuthError,
-    _data_rows,
-    _frame_plus,
-)
 from .buddy import SkylightBuddyCoordinator
 from .chore_ids import split_chore_uid
 from .const import (
@@ -70,6 +63,13 @@ from .coordinator import (
     SkylightSensorCoordinator,
 )
 from .errors import raise_write_error
+from .lib.skylight_api import (
+    SkylightAPI,
+    SkylightAPIError,
+    SkylightAuthError,
+    frame_plus,
+)
+from .lib.skylight_api.client import _data_rows
 from .sensor import (
     _all_meal_rows,
     _attrs_of,
@@ -1172,7 +1172,7 @@ async def _get_photos(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) 
     seen_tokens: set[str] = set()
     for _ in range(50):
         seen_tokens.add(token)
-        resp = await api.get_messages(frame_id, token)
+        resp = await api.get_photos(frame_id, token)
         if not isinstance(resp, dict):
             break
         items = resp.get("data")
@@ -1225,7 +1225,7 @@ async def _get_photos(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) 
             _LOGGER.debug("Photo details: budget spent; %d rows left without one", len(photos) - idx)
             break
         try:
-            detail = await api.get_message(frame_id, row["id"])
+            detail = await api.get_photo(frame_id, row["id"])
         except SkylightAuthError as err:
             _LOGGER.debug("Photo %s: details unavailable (%s); stopping", row["id"], type(err).__name__)
             break
@@ -1384,7 +1384,7 @@ async def _delete_photo(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]
     The message_id comes from skylight.get_photos, or the id attribute of the
     latest-photo image entity for the newest upload.
     """
-    await api.delete_message(frame_id, data["message_id"])
+    await api.delete_photo(frame_id, data["message_id"])
 
 
 async def _delete_chore(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> None:
@@ -1432,7 +1432,7 @@ async def _remove_stars(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]
     # account first so the refusal is ours and readable; if the check itself
     # fails, let Skylight's own answer decide (best effort, never a block).
     try:
-        plus = _frame_plus(await api.get_frames(), frame_id)
+        plus = frame_plus(await api.get_frames(), frame_id)
     except (SkylightAPIError, SkylightAuthError):
         # Not a subclass pair: an auth failure on the pre-check must also let
         # Skylight's own answer decide (the real call is translated there).

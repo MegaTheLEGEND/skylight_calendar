@@ -21,11 +21,11 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
-from .api import SkylightAPI, SkylightAPIError, SkylightAuthError
 from .chore_ids import split_chore_uid
 from .const import CHORE_COMPLETE_STATUSES, DOMAIN
 from .coordinator import SkylightListsCoordinator, SkylightSensorCoordinator
 from .errors import raise_write_error
+from .lib.skylight_api import SkylightAPI, SkylightAPIError, SkylightAuthError
 
 _LOGGER = logging.getLogger(__name__)
 

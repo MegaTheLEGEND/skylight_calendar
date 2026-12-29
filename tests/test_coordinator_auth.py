@@ -52,14 +52,11 @@ SCOPE = {
 
 
 def _load_data_rows():
-    # the lists coordinator validates its collection through api._data_rows (0a1ff71);
-    # compile the real one against this file's stub error class so a success path
-    # in a later test cannot die with a NameError
-    tree = ast.parse((PKG / "api.py").read_text(encoding="utf-8"))
-    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_data_rows")
-    scope = dict(SCOPE)
-    exec(compile(ast.fix_missing_locations(ast.Module(body=[fn], type_ignores=[])), str(PKG / "api.py"), "exec"), scope)  # noqa: S102
-    return scope["_data_rows"]
+    # the lists coordinator validates its collection through the client's
+    # _data_rows; the vendored package (lib/VENDORED.md) is the real one
+    from test_api_http import load_api_module
+
+    return load_api_module()._data_rows
 
 
 SCOPE["_data_rows"] = _load_data_rows()
@@ -94,7 +91,7 @@ class FakeAPI:
     async def get_calendar_events(self, *a, **k): self._raise()
     async def get_lists(self, *a, **k): self._raise()
     async def get_devices(self, *a, **k): self._raise()
-    async def get_messages(self, *a, **k): self._raise()
+    async def get_photos(self, *a, **k): self._raise()
     async def get_buddies(self, *a, **k): self._raise()
 
 

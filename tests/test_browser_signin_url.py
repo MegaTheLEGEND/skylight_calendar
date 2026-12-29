@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import types
+import sys
 import unittest
 import urllib.parse as _up
 from pathlib import Path
@@ -31,7 +33,10 @@ PKG = Path(__file__).resolve().parents[1] / "custom_components/skylight"
 
 
 def _load_const():
-    spec = importlib.util.spec_from_file_location("skylight_const_for_test", PKG / "const.py")
+    pkg = types.ModuleType("skylight_const_pkg_for_test")
+    pkg.__path__ = [str(PKG)]  # const.py re-exports the wire constants from lib/, a sibling package
+    sys.modules[pkg.__name__] = pkg
+    spec = importlib.util.spec_from_file_location(f"{pkg.__name__}.const", PKG / "const.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

@@ -13,7 +13,7 @@ from typing import NoReturn
 
 from homeassistant.exceptions import HomeAssistantError
 
-from .api import SkylightAuthError, auth_error_message
+from .lib.skylight_api import SkylightAuthError, auth_error_message
 
 
 def raise_write_error(

@@ -30,8 +30,10 @@ import voluptuous as vol
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "custom_components" / "skylight"
+# The vendored client is where paths are built now (lib/VENDORED.md).
+CLIENT_SRC = PKG / "lib" / "skylight_api" / "client.py"
 ID_NAMES = ("frame_id", "device_id", "alarm_id", "event_id", "list_id", "item_id",
-            "chore_id", "reward_id", "recipe_id", "message_id")
+            "chore_id", "reward_id", "recipe_id", "photo_id", "message_id")
 
 TRAVERSALS = ("..", "../lists/42", "../../../frames/other/messages/1",
               "1/../..", "1?x=1", "1#frag", "a/b", "", "123\n")
@@ -42,15 +44,9 @@ def load_api():
     name = "_skylight_ids"
     if f"{name}.api" in sys.modules:
         return sys.modules[f"{name}.api"]
-    pkg = types.ModuleType(name)
-    pkg.__path__ = [str(PKG)]
-    sys.modules[name] = pkg
-    for sub in ("const", "api"):
-        spec = importlib.util.spec_from_file_location(f"{name}.{sub}", PKG / f"{sub}.py")
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[f"{name}.{sub}"] = module
-        spec.loader.exec_module(module)
-    return sys.modules[f"{name}.api"]
+    from test_api_http import load_api_module
+
+    return load_api_module()
 
 
 def _cv_string(value):
@@ -141,12 +137,12 @@ class IdSegmentTests(unittest.TestCase):
 
 class PathGuardTests(unittest.TestCase):
     def test_api_py_builds_paths_only_through_id(self):
-        self.assertEqual(path_guard_offenders((PKG / "api.py").read_text(encoding="utf-8")), [])
+        self.assertEqual(path_guard_offenders((CLIENT_SRC).read_text(encoding="utf-8")), [])
 
     def test_every_id_name_in_the_module_is_wrapped(self):
         # Sanity check that the guard is looking at real paths: every id name
         # api.py interpolates is wrapped somewhere.
-        tree = ast.parse((PKG / "api.py").read_text(encoding="utf-8"))
+        tree = ast.parse(CLIENT_SRC.read_text(encoding="utf-8"))
         unparsed = ast.unparse(tree)
         wrapped = {n.id for node in ast.walk(tree)
                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_id"

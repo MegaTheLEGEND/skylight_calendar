@@ -152,24 +152,26 @@ class ListsOkGuardTests(unittest.TestCase):
         from datetime import timedelta
 
         src = (PKG / "coordinator.py").read_text(encoding="utf-8")
-        api_src = (PKG / "api.py").read_text(encoding="utf-8")
+        from test_api_http import load_api_module
         tree = ast.parse(src)
         cls = next(c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "SkylightListsCoordinator")
         method = next(m for m in cls.body if isinstance(m, ast.AsyncFunctionDef) and m.name == "_async_update_data")
         init = next(m for m in cls.body if isinstance(m, ast.FunctionDef) and m.name == "__init__")
-        rows_fn = next(n for n in ast.parse(api_src).body if isinstance(n, ast.FunctionDef) and n.name == "_data_rows")
+        rows_fn = load_api_module()._data_rows
 
         class StubBase:
             def __init__(self, *args, **kwargs):
                 self.base_kwargs = kwargs
 
         probe = ast.ClassDef(name="Probe", bases=[ast.Name(id="DataUpdateCoordinator", ctx=ast.Load())], keywords=[], body=[init], decorator_list=[])
+        # the real exception classes: _data_rows is the vendored function and raises them
+        mod = load_api_module()
         scope = {"_LOGGER": NS(warning=lambda *a, **k: None), "ConfigEntryAuthFailed": type("ConfigEntryAuthFailed", (Exception,), {}),
-                 "UpdateFailed": type("UpdateFailed", (Exception,), {}), "SkylightAuthError": type("SkylightAuthError", (Exception,), {}),
-                 "SkylightAPIError": type("SkylightAPIError", (Exception,), {}), "timedelta": timedelta, "Any": object,
-                 "DOMAIN": "skylight", "LISTS_SCAN_INTERVAL": 120, "DataUpdateCoordinator": StubBase}
+                 "UpdateFailed": type("UpdateFailed", (Exception,), {}), "SkylightAuthError": mod.SkylightAuthError,
+                 "SkylightAPIError": mod.SkylightAPIError, "timedelta": timedelta, "Any": object,
+                 "DOMAIN": "skylight", "LISTS_SCAN_INTERVAL": 120, "DataUpdateCoordinator": StubBase, "_data_rows": rows_fn}
         future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
-        exec(compile(ast.fix_missing_locations(ast.Module(body=[future, rows_fn, method, probe], type_ignores=[])), src, "exec"), scope)  # noqa: S102
+        exec(compile(ast.fix_missing_locations(ast.Module(body=[future, method, probe], type_ignores=[])), src, "exec"), scope)  # noqa: S102
         return scope
 
     class API:

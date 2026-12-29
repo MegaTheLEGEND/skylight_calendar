@@ -55,18 +55,18 @@ class FeedAPI:
         self.error = error or __import__("test_service_authorization").SkylightAPIError("details down")
         self.detail_calls = []
 
-    async def get_messages(self, frame_id, page_token="__START__"):
+    async def get_photos(self, frame_id, page_token="__START__"):
         self.tokens.append(page_token)
         return self.pages.get(page_token, page([]))
 
-    async def get_message(self, frame_id, message_id):
+    async def get_photo(self, frame_id, message_id):
         self.detail_calls.append((frame_id, message_id))
         if message_id in self.fail:
             raise self.error
         attrs = self.details.get(message_id)
         return dict(attrs) if isinstance(attrs, dict) else {}
 
-    async def delete_message(self, frame_id, message_id):
+    async def delete_photo(self, frame_id, message_id):
         self.deletes.append((frame_id, message_id))
 
 
@@ -201,7 +201,7 @@ class GetPhotosTests(unittest.TestCase):
 
     def test_a_feed_that_mints_fresh_tokens_forever_is_capped(self):
         class Endless(FeedAPI):
-            async def get_messages(self, frame_id, page_token="__START__"):
+            async def get_photos(self, frame_id, page_token="__START__"):
                 self.tokens.append(page_id := f"p{len(self.tokens)}")
                 return page([photo(page_id)], has_next=True, next_token=f"p{len(self.tokens)}")
         api = Endless({})

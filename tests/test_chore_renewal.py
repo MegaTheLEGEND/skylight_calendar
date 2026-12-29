@@ -60,16 +60,8 @@ def load_schema(name, helpers):
 
 
 def api_client():
-    tree = ast.parse((ROOT / "custom_components/skylight/api.py").read_text(encoding="utf-8"))
-    nodes = [n for n in tree.body if (
-        isinstance(n, ast.ClassDef) and n.name in {"SkylightAPI", "SkylightAPIError"}
-    ) or (isinstance(n, ast.FunctionDef) and n.name in {"_compact", "_id"})
-        or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in {"_ID_RE", "_PATH_RE"} for t in n.targets))]
-    future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
-    module = ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[]))
-    scope = {"CHORE_STATUS_COMPLETE": "complete", "_re": re}
-    exec(compile(module, "<real API client>", "exec"), scope)
-    api = object.__new__(scope["SkylightAPI"])
+    """The real vendored client (lib/skylight_api), with the wire mocked at _request."""
+    api = object.__new__(__import__("test_api_http").load_api_module().SkylightAPI)
     api._request = AsyncMock(return_value={"data": {}})
     return api
 

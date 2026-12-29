@@ -141,13 +141,16 @@ class SingleFlightTests(unittest.IsolatedAsyncioTestCase):
 
 
 class DeadCodeTests(unittest.TestCase):
-    def test_exchange_refresh_token_is_gone(self):
+    def test_the_component_does_not_exchange_refresh_tokens_itself(self):
+        """Token refresh lives inside the vendored client's _refresh_access_token
+        (single-flight, stale-token checked); no component module calls the
+        library's standalone exchange."""
         from test_api_http import load_api_module
 
         module = load_api_module()
-        self.assertFalse(hasattr(module, "exchange_refresh_token"))
-        self.assertTrue(hasattr(module, "exchange_authorization_code"))
-        self.assertNotIn("exchange_refresh_token", (PKG / "api.py").read_text(encoding="utf-8"))
+        self.assertTrue(hasattr(module.SkylightAPI, "_refresh_access_token"))
+        for source in PKG.glob("*.py"):
+            self.assertNotIn("exchange_refresh_token", source.read_text(encoding="utf-8"), source.name)
 
 
 class SharedConstantTests(unittest.TestCase):

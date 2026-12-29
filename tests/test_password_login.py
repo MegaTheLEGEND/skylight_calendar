@@ -27,7 +27,7 @@ def load_password_login(name: str = "_skylight_password_login"):
     """The real module under ``name``; a fresh name gives a fresh copy with
     untouched production defaults."""
     if name not in sys.modules:
-        spec = importlib.util.spec_from_file_location(name, PKG / "password_login.py")
+        spec = importlib.util.spec_from_file_location(name, PKG / "lib" / "skylight_api" / "password_login.py")
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
         spec.loader.exec_module(module)
