@@ -19,6 +19,21 @@ It talks to Skylight's cloud service, so it works with any Home Assistant instal
 - [Troubleshooting](#troubleshooting)
 - [Upgrading](#upgrading)
 - [Development and tests](#development-and-tests) · [Design standard](#design-standard)
+- [The Skylight clients](#the-skylight-clients)
+
+---
+
+## The Skylight clients
+
+Three clients of one wire. Its contract — an OpenAPI spec with per-operation
+provenance, per-domain digests and a conformance matrix across all three —
+lives with the Python SDK, and the other two are checked against it.
+
+| Repo | What it is | Status |
+|---|---|---|
+| [devinslick/skylight-api](https://github.com/devinslick/skylight-api) | The Python SDK (`pip install skylight_api`): aiohttp-native, typed, refuses locally where the wire fails silently — and the wire spec itself. | Beta, 0.x |
+| **[MegaTheLEGEND/skylight_calendar](https://github.com/MegaTheLEGEND/skylight_calendar)** | The Home Assistant integration (HACS): calendar events, chores, meals, lists, stars, Task Box, device settings and photo upload as entities and actions. | Maintained, 3.x |
+| [devinslick/skylight-cli](https://github.com/devinslick/skylight-cli) | The terminal client, written in Blood: a noun-verb surface at parity with the SDK, names instead of ids, tokens that renew silently, an agent skill embedded in the binary. | Pre-alpha, personal use |
 
 ---
 
