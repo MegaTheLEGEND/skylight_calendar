@@ -3,7 +3,9 @@
 1. The calendar live-window single-flight: a cancelled caller must not cancel
    the fetch everyone else is waiting on, and the in-flight registry must be
    cleaned up by the task itself, not by the caller that happened to start it.
-2. The dead ``exchange_refresh_token`` helper is gone.
+2. The component refreshes only through the client's single-flight
+   ``_refresh_access_token``; no component module calls the library's
+   standalone exchange.
 3. The chore-completion handler uses the shared ``CHORE_COMPLETE_STATUSES``.
 4. ``number.py`` tolerates a non-numeric value from the frame (no traceback).
 5. ``config_flow`` has no ``assert`` left: an invariant becomes an explicit raise.
@@ -140,7 +142,7 @@ class SingleFlightTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(coord._inflight, {})
 
 
-class DeadCodeTests(unittest.TestCase):
+class RefreshOwnershipTests(unittest.TestCase):
     def test_the_component_does_not_exchange_refresh_tokens_itself(self):
         """Token refresh lives inside the vendored client's _refresh_access_token
         (single-flight, stale-token checked); no component module calls the

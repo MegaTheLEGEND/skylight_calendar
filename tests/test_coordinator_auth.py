@@ -17,6 +17,8 @@ import time
 import unittest
 from datetime import date, datetime, timedelta
 from pathlib import Path
+
+from test_api_http import load_api_module
 from types import SimpleNamespace as NS
 
 PKG = Path(__file__).resolve().parents[1] / "custom_components/skylight"
@@ -30,12 +32,11 @@ class ConfigEntryAuthFailed(Exception):
     pass
 
 
-class SkylightAPIError(Exception):
-    pass
-
-
-class SkylightAuthError(Exception):
-    pass
+# The client's real error classes (lib/VENDORED.md): the coordinator catches them and
+# _data_rows raises them — one set of classes everywhere in this rig.
+_mod = load_api_module()
+SkylightAPIError = _mod.SkylightAPIError
+SkylightAuthError = _mod.SkylightAuthError
 
 
 SCOPE = {

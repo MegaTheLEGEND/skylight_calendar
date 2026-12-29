@@ -37,7 +37,7 @@ INIT = Path(__file__).resolve().parents[1] / "custom_components/skylight/__init_
 # The stub exception classes are shared with test_write_error_translation so
 # that the real _make_write_handler (loaded by that module) recognises the
 # errors raised here. SkylightAuthError is a SIBLING of SkylightAPIError,
-# exactly as api.py defines it — a test cannot pass by accident when a
+# exactly as the client defines it — a test cannot pass by accident when a
 # handler narrows its except clause to one of the two.
 from test_write_error_translation import (
     HomeAssistantError,

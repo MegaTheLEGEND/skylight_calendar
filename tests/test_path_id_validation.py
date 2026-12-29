@@ -13,7 +13,8 @@ delete on one list into ``DELETE /api/frames/{fid}/chores/1`` — and enough
 
 The service schemas apply the same rule so users get a validation error
 instead of an API one. The static guard here catches the obvious forgets in
-``api.py`` and is honest about what it cannot see.
+the vendored client (``lib/skylight_api/client.py``) and is honest about what it
+cannot see.
 
 Run from the repository root: python -m unittest discover -s tests -v
 """
@@ -77,7 +78,7 @@ def path_guard_offenders(source: str) -> list[str]:
     Flags: an f-string holding ``/api`` that interpolates an id-looking value
     (anything whose text contains ``_id``) not wrapped in ``_id(...)``; an
     ``/api`` literal built with ``+``, ``+=``, ``%``, ``str.join`` or
-    ``.format`` — api.py uses none of these, so they are refused outright. It
+    ``.format`` — the client uses none of these, so they are refused outright. It
     cannot see an id renamed through an alias, or a template reached through a
     variable; ``_request_once`` is what covers those.
     """
@@ -136,19 +137,19 @@ class IdSegmentTests(unittest.TestCase):
 
 
 class PathGuardTests(unittest.TestCase):
-    def test_api_py_builds_paths_only_through_id(self):
+    def test_the_client_builds_paths_only_through_id(self):
         self.assertEqual(path_guard_offenders((CLIENT_SRC).read_text(encoding="utf-8")), [])
 
     def test_every_id_name_in_the_module_is_wrapped(self):
         # Sanity check that the guard is looking at real paths: every id name
-        # api.py interpolates is wrapped somewhere.
+        # the client interpolates is wrapped somewhere.
         tree = ast.parse(CLIENT_SRC.read_text(encoding="utf-8"))
         unparsed = ast.unparse(tree)
         wrapped = {n.id for node in ast.walk(tree)
                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_id"
                    for arg in node.args for n in ast.walk(arg) if isinstance(n, ast.Name)}
         present = {name for name in ID_NAMES if f"_id({name})" in unparsed or f"{{{name}}}" in unparsed}
-        self.assertTrue(present, "no id names found in api.py at all")
+        self.assertTrue(present, "no id names found in the client at all")
         self.assertTrue(present <= wrapped, sorted(present - wrapped))
 
     def test_the_guard_fails_on_the_mutants_it_claims_to_catch(self):

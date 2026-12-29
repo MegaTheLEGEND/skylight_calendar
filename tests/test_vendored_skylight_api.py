@@ -9,7 +9,8 @@ it exists.
 """
 from __future__ import annotations
 
-import importlib
+import ast
+import json
 import re
 import subprocess
 import sys
@@ -22,17 +23,20 @@ PKG = LIB / "skylight_api"
 MANIFEST = LIB / "VENDORED.md"
 SCRIPT = ROOT / "scripts" / "vendor_skylight_api.py"
 
-# What custom_components/skylight imports from the package. The private
-# _data_rows is deliberate: the coordinator reads collection documents with
-# the same defensive parser the client uses, and the pin below makes that safe.
-FROM_PACKAGE = (
-    "SkylightAPI", "SkylightAPIError", "SkylightAuthError", "auth_error_message",
-    "exchange_authorization_code", "exchange_refresh_token", "frame_plus",
-    "async_answer_mfa_challenge", "async_fetch_authorization_code",
-    "SkylightLoginError", "SkylightInvalidCredentials", "SkylightMfaRequired",
-    "SkylightInvalidMfaCode",
-)
-FROM_CLIENT = ("_data_rows",)
+COMPONENT = ROOT / "custom_components" / "skylight"
+
+
+def component_imports() -> list[tuple[str, tuple[str, ...]]]:
+    """Every name the component imports from the vendored package, read from its
+    own import statements — the pin cannot drift from the code it pins."""
+    found: dict[str, set[str]] = {}
+    for source in sorted(COMPONENT.glob("*.py")):
+        for node in ast.walk(ast.parse(source.read_text(encoding="utf-8"))):
+            if (isinstance(node, ast.ImportFrom) and node.level == 1 and node.module
+                    and node.module.startswith("lib.skylight_api")):
+                module = "skylight_api" + node.module[len("lib.skylight_api"):]
+                found.setdefault(module, set()).update(alias.name for alias in node.names)
+    return sorted((module, tuple(sorted(names))) for module, names in found.items())
 
 
 def manifest_version() -> str:
@@ -64,18 +68,31 @@ class VendoredPackageTests(unittest.TestCase):
         self.assertEqual(proc.stdout.strip(), manifest_version())
 
     def test_every_name_the_component_imports_exists(self) -> None:
-        sys.path.insert(0, str(LIB))
-        self.addCleanup(sys.path.remove, str(LIB))
-        try:
-            package = importlib.import_module("skylight_api")
-            client = importlib.import_module("skylight_api.client")
-        finally:
-            for name in [m for m in sys.modules if m == "skylight_api" or m.startswith("skylight_api.")]:
-                del sys.modules[name]
-        for name in FROM_PACKAGE:
-            self.assertTrue(hasattr(package, name), name)
-        for name in FROM_CLIENT:
-            self.assertTrue(hasattr(client, name), name)
+        """In a subprocess, like the import test: the suite's other rigs keep their
+        own `skylight_api` module objects, and must not have them swapped underneath."""
+        wanted = component_imports()
+        self.assertTrue(wanted, "the component imports nothing from the package?")
+        code = (
+            "import importlib, json, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "missing = []\n"
+            "for module, names in json.loads(sys.argv[2]):\n"
+            "    mod = importlib.import_module(module)\n"
+            "    missing += [f'{module}.{n}' for n in names if not hasattr(mod, n)]\n"
+            "print('\\n'.join(missing))\n"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", code, str(LIB), json.dumps(wanted)],
+            check=False, capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "")
+
+    def test_the_one_private_name_is_deliberate(self) -> None:
+        """_data_rows is imported on purpose (the lists coordinator validates
+        collections with the client's own parser); the pin above makes it safe."""
+        private = [f"{module}.{name}" for module, names in component_imports() for name in names if name.startswith("_")]
+        self.assertEqual(private, ["skylight_api.client._data_rows"])
 
     def test_no_stray_files_in_the_vendor_directory(self) -> None:
         self.assertEqual(sorted(p.name for p in LIB.iterdir()), ["VENDORED.md", "skylight_api"])

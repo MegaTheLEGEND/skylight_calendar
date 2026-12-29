@@ -560,11 +560,14 @@ delete_photo:
         id attribute of the latest-photo image entity.
       required: true
       example: "1234567"
+      selector:
+        text: {}
     message_id:
       name: Message ID (deprecated)
       description: >-
-        The old name for photo_id, still accepted: an upload is a message on
-        Skylight's wire. Use photo_id.
+        The old name for photo_id, kept so existing automations keep working
+        (an upload is a message on Skylight's wire). New automations use
+        photo_id.
       required: false
       example: "1234567"
       selector:

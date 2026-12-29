@@ -1,6 +1,6 @@
 """Transport failures surface as SkylightAPIError from the client boundary.
 
-api.py used to let aiohttp ``ClientError``/``TimeoutError`` escape raw: no
+The old api.py used to let aiohttp ``ClientError``/``TimeoutError`` escape raw: no
 caller's mapped catch knew those types, the calendar read path's degrade
 clause never saw them, and every write surface leaked a traceback instead of
 its HomeAssistantError translation. The wrap lives once in ``_request`` (and

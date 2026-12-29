@@ -78,7 +78,13 @@ def load_real_schemas():
              and any(isinstance(t, ast.Name) and t.id in wanted for t in n.targets))
              or (isinstance(n, ast.FunctionDef) and n.name == "_has_one_photo_id")]
     assert len(nodes) == 5, f"missing schema nodes: {wanted} + _has_one_photo_id"
-    scope = {"vol": vol, "cv": NS(string=str)}
+    def cv_string(value):
+        # Home Assistant's cv.string refuses None; a bare str() would turn it into "None".
+        if value is None:
+            raise vol.Invalid("string value is None")
+        return str(value)
+
+    scope = {"vol": vol, "cv": NS(string=cv_string)}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(PKG / "__init__.py"), "exec"), scope)
     return scope
 
@@ -229,9 +235,11 @@ class PhotoSchemasTests(unittest.TestCase):
         # Same rule as every other path-bound id (see test_path_id_validation).
         schema = self.schemas["DELETE_PHOTO_SCHEMA"]
         self.assertEqual(schema({"photo_id": "1962469057"}), {"photo_id": "1962469057"})
-        for bad in ("../lists/42", "..", "1?x=1", ""):
+        for bad in ("../lists/42", "..", "1?x=1", "", None):
             with self.subTest(photo_id=bad), self.assertRaises(vol.Invalid):
                 schema({"photo_id": bad})
+            with self.subTest(message_id=bad), self.assertRaises(vol.Invalid):
+                schema({"message_id": bad})
 
     def test_delete_photo_takes_photo_id_or_the_old_message_id_exactly_one(self):
         # message_id is the wire's word for an upload and the field's old name:

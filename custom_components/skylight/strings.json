@@ -447,7 +447,7 @@
         },
         "message_id": {
           "name": "Message ID (deprecated)",
-          "description": "The old name for photo_id, still accepted: an upload is a message on Skylight's wire. Use photo_id."
+          "description": "The old name for photo_id, kept so existing automations keep working (an upload is a message on Skylight's wire). New automations use photo_id."
         },
         "frame_id": {
           "name": "Frame ID",

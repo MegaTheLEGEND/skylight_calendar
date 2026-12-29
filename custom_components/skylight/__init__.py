@@ -585,13 +585,13 @@ DELETE_PHOTO_SCHEMA = vol.All(
     _has_one_photo_id,
 )
 
-DEPRECATED_FIELDS_WARNED: set[str] = set()
+DEPRECATED_FIELDS_WARNED: set[tuple[str, str]] = set()
 
 
 def _warn_deprecated_field(service: str, field: str, replacement: str) -> None:
     """Say it once per session: a deprecated field still works, but is going."""
-    if field not in DEPRECATED_FIELDS_WARNED:
-        DEPRECATED_FIELDS_WARNED.add(field)
+    if (service, field) not in DEPRECATED_FIELDS_WARNED:
+        DEPRECATED_FIELDS_WARNED.add((service, field))
         _LOGGER.warning(
             "skylight.%s: '%s' is deprecated, use '%s' instead (an upload is a message "
             "on Skylight's wire; the integration says photo)",

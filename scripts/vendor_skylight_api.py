@@ -66,10 +66,13 @@ def vendor(source: Path, version: str) -> int:
         ).stdout.strip()
     except subprocess.CalledProcessError as err:
         raise SystemExit(f"{source} has no tag {tag}: {err.stderr.strip()}") from err
-    archive = subprocess.run(
-        ["git", "-C", str(source), "archive", "--format=tar", tag, PACKAGE],
-        capture_output=True, check=True,
-    ).stdout
+    try:
+        archive = subprocess.run(
+            ["git", "-C", str(source), "archive", "--format=tar", tag, PACKAGE],
+            capture_output=True, check=True,
+        ).stdout
+    except subprocess.CalledProcessError as err:
+        raise SystemExit(f"git archive {tag} {PACKAGE} failed in {source}: {err.stderr.decode().strip()}") from err
     LIB.mkdir(parents=True, exist_ok=True)
     staging = LIB / ".vendoring-staging"
     if staging.exists():
@@ -120,6 +123,10 @@ def check() -> int:
         return 1
     on_disk = {p.relative_to(PKG).as_posix(): sha256(p) for p in files_under(PKG)}
     problems = []
+    # A row the hash regex does not match must not vanish from the comparison:
+    # a removed file plus a mangled row would otherwise read as "in sync".
+    rows = [ln for ln in text.splitlines() if ln.startswith("| ") and not ln.startswith("| file ") and ln != "|---|---|"]
+    problems += [f"malformed row: {ln[:60]}" for ln in rows if not re.fullmatch(r"\| `[^`]+` \| `[0-9a-f]{64}` \|", ln)]
     for name, digest in recorded.items():
         if name not in on_disk:
             problems.append(f"missing: {name}")

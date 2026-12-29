@@ -12,6 +12,7 @@ It talks to Skylight's cloud service, so it works with any Home Assistant instal
 
 - [Requirements](#requirements)
 - [Installation](#installation): [Marketplace](#option-a-marketplace-recommended) · [Manual](#option-b-manual-installation)
+- [Client library](#client-library)
 - [Setup](#setup)
 - [What you get](#what-you-get)
 - [Dashboard examples](#dashboard-examples) · [Automation examples](#automation-examples)

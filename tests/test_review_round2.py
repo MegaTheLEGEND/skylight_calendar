@@ -12,8 +12,6 @@ from __future__ import annotations
 
 import ast
 import importlib.util
-import types
-import sys
 import re
 import unittest
 from pathlib import Path
@@ -21,16 +19,6 @@ from types import SimpleNamespace as NS
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "custom_components/skylight"
-
-
-def load_const():
-    pkg = types.ModuleType("skylight_const_pkg_r2")
-    pkg.__path__ = [str(PKG)]  # const.py re-exports the wire constants from lib/, a sibling package
-    sys.modules[pkg.__name__] = pkg
-    spec = importlib.util.spec_from_file_location(f"{pkg.__name__}.const", PKG / "const.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def load_functions(path: Path, names: set[str], scope: dict) -> dict:

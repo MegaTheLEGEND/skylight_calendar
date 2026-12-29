@@ -1,6 +1,6 @@
 """HTTP-level tests of the real SkylightAPI client against a local fake server.
 
-The client code in api.py runs unmodified and makes real HTTP requests; only
+The vendored client (lib/skylight_api) runs unmodified and makes real HTTP requests; only
 BASE_URL is pointed at an in-process aiohttp server that records each request
 and answers like Skylight does for the chore completion routes, including the
 422s from #10 and #18. No credentials or live vendor calls.
@@ -233,6 +233,15 @@ def fake_skylight(log):
             return web.json_response([])
         if shape == "null_refresh":
             return web.json_response({"access_token": "new-access", "refresh_token": None})
+        if shape == "error_body":
+            # A non-200 reply whose JSON names the error AND carries token-shaped
+            # fields. The old client sliced the first 200 chars of it into the
+            # exception text, which the config flow logs verbatim.
+            return web.json_response(
+                {"error": "invalid_grant", "error_description": "refresh token revoked",
+                 "access_token": "SECRET-ACCESS", "refresh_token": "SECRET-REFRESH"},
+                status=400,
+            )
         if shape == "cp1252":
             return web.Response(body=b"<html>sign \x92 in</html>", content_type="text/html", charset="utf-8")
         if shape == "odd_tokens":
@@ -568,6 +577,26 @@ class MalformedResponseTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Code exchange", str(ctx2.exception))
                 self.assertNotIn("SECRET", str(ctx2.exception))
         self.mod.OAUTH_URL = self._old_oauth
+
+    async def test_a_non_200_oauth_error_never_echoes_its_body(self):
+        # The one path the junk/leading/bom shapes never reached: an OAuth error
+        # reply. The status is named — the log must still tell a revoked token
+        # from an outage — but the body, with its token-shaped fields, is not.
+        self.mod.OAUTH_URL = self._fake_oauth + "?shape=error_body"
+        try:
+            with self.assertRaises(self.mod.SkylightAuthError) as ctx:
+                await self.api._refresh_access_token()
+            with self.assertRaises(self.mod.SkylightAuthError) as ctx2:
+                await self.mod.exchange_refresh_token(self.session, "refresh", "fp")
+            with self.assertRaises(self.mod.SkylightAuthError) as ctx3:
+                await self.mod.exchange_authorization_code(self.session, "code", "fp")
+        finally:
+            self.mod.OAUTH_URL = self._old_oauth
+        for err in (ctx.exception, ctx2.exception, ctx3.exception):
+            self.assertIn("400", str(err))
+            self.assertNotIn("SECRET", str(err))
+            self.assertNotIn("invalid_grant", str(err))
+            self.assertNotIn("refresh token revoked", str(err))
 
     async def test_a_credentials_body_with_leading_junk_is_not_echoed_either(self):
         # Served by the fake as text/html through the real request path.
