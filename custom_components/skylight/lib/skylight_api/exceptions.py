@@ -34,6 +34,8 @@ class SkylightAPIError(SkylightError):
         self.response_body = response_body
 
     def __str__(self) -> str:
-        if self.status_code:
+        # The client's messages already carry "→ N:"; append the status only
+        # when it is not there, so a 422 is not announced twice.
+        if self.status_code and f"→ {self.status_code}" not in self.message:
             return f"{self.message} (HTTP {self.status_code})"
         return self.message

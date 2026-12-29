@@ -115,7 +115,7 @@ commit and a sha256 per file, and CI fails if any file drifts. Never edit the
 copy: fix the library, release, and re-vendor.
 
 ```bash
-python scripts/vendor_skylight_api.py --source /path/to/skylight-api --version 0.3.0
+python scripts/vendor_skylight_api.py --source /path/to/skylight-api --version 0.3.1
 python scripts/vendor_skylight_api.py --check
 ```
 

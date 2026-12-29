@@ -88,11 +88,12 @@ class VendoredPackageTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.strip(), "")
 
-    def test_the_one_private_name_is_deliberate(self) -> None:
-        """_data_rows is imported on purpose (the lists coordinator validates
-        collections with the client's own parser); the pin above makes it safe."""
+    def test_no_private_name_is_imported(self) -> None:
+        """The component reads only the package's public names — data_rows since
+        0.3.1, not the old private _data_rows — so a re-vendor can never break it
+        on a renamed helper."""
         private = [f"{module}.{name}" for module, names in component_imports() for name in names if name.startswith("_")]
-        self.assertEqual(private, ["skylight_api.client._data_rows"])
+        self.assertEqual(private, [])
 
     def test_no_stray_files_in_the_vendor_directory(self) -> None:
         self.assertEqual(sorted(p.name for p in LIB.iterdir()), ["VENDORED.md", "skylight_api"])

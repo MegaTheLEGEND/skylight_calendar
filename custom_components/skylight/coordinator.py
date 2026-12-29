@@ -25,9 +25,9 @@ from .lib.skylight_api import (
     SkylightAPI,
     SkylightAPIError,
     SkylightAuthError,
+    data_rows,
     frame_plus,
 )
-from .lib.skylight_api.client import _data_rows
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -263,7 +263,7 @@ class SkylightListsCoordinator(DataUpdateCoordinator):
                 raise SkylightAPIError(
                     "lists → 200 with an unexpected shape (no data member)"
                 )
-            entries = _data_rows(lists_resp, "lists")
+            entries = data_rows(lists_resp, "lists")
         except SkylightAuthError as err:
             raise ConfigEntryAuthFailed(f"Auth failed: {err}") from err
         except SkylightAPIError as err:

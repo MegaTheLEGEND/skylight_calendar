@@ -146,7 +146,7 @@ def _parse_json(text: str, what: str) -> Any:
         raise SkylightAPIError(f"{what} → 200 with a non-JSON body: {_body_hint(text)}") from err
 
 
-def _data_rows(resp: Any, what: str) -> list[dict[str, Any]]:
+def data_rows(resp: Any, what: str) -> list[dict[str, Any]]:
     """The ``data`` rows of a collection response, each an object.
 
     A 200 whose body is a JSON list or ``null`` would otherwise fail later with
@@ -162,6 +162,10 @@ def _data_rows(resp: Any, what: str) -> list[dict[str, Any]]:
             f"{what} → 200 with an unexpected shape (data is {type(rows).__name__})"
         )
     return [row for row in rows if isinstance(row, dict)]
+
+
+# The old private name; the HA integration's vendored copy imports it.
+_data_rows = data_rows
 
 
 def _data_object(resp: Any, what: str) -> dict[str, Any]:
@@ -633,6 +637,20 @@ class SkylightAPI:
             )
         return data
 
+    async def _request_list(self, method: str, path: str, **kwargs: Any) -> list[Any]:
+        """_request, narrowed to a JSON array response.
+
+        The few routes that answer a bare array (the spec's ``type: array``)
+        read through here: a document where an array was expected is an API
+        error by the same rule as ``_request_json`` in reverse.
+        """
+        data = await self._request(method, path, **kwargs)
+        if not isinstance(data, list):
+            raise SkylightAPIError(
+                f"{method} {path} → 200 with an unexpected shape ({type(data).__name__})"
+            )
+        return data
+
     async def _refresh_access_token(self, stale_token: str | None = None) -> None:
         async with self._refresh_lock:
             if stale_token is not None and self._access_token != stale_token:
@@ -697,7 +715,7 @@ class SkylightAPI:
         its Calendar Plus status (``plus``, ``trialing``, ``trial_expires_at``,
         ``plus_trial_offers`` — see :func:`frame_plus`).
         """
-        rows = _data_rows(
+        rows = data_rows(
             await self._request("GET", "/api/frames", cacheable=True), "GET /api/frames"
         )
         out = []
@@ -732,7 +750,7 @@ class SkylightAPI:
         with ``{id, attributes}``.
         """
         path = f"/api/frames/{_id(frame_id)}/devices"
-        rows = _data_rows(await self._request("GET", path, cacheable=True), f"GET {path}")
+        rows = data_rows(await self._request("GET", path, cacheable=True), f"GET {path}")
         return [
             {"id": str(d.get("id")), "attributes": _attrs(d)}
             for d in rows
@@ -777,7 +795,7 @@ class SkylightAPI:
         Only the collection route exists — ``GET .../alarms/{id}`` is a 404.
         """
         path = f"/api/frames/{_id(frame_id)}/devices/{_id(device_id)}/alarms"
-        rows = _data_rows(await self._request("GET", path), f"GET {path}")
+        rows = data_rows(await self._request("GET", path), f"GET {path}")
         return [
             {"id": str(a.get("id")), "attributes": _attrs(a)}
             for a in rows
@@ -1232,8 +1250,15 @@ class SkylightAPI:
 
     # ── Rewards ─────────────────────────────────────────────────────────
 
-    async def get_reward_points(self, frame_id: str) -> dict[str, Any]:
-        return await self._request_json("GET", f"/api/frames/{_id(frame_id)}/reward_points")
+    async def get_reward_points(self, frame_id: str) -> list[dict[str, Any]]:
+        """Star balances — one plain object per family member.
+
+        The wire answers a bare JSON array, ``[{"category_id": …,
+        "current_point_balance": …, "lifetime_points_earned": …}, …]``, not a
+        document (live 2026-12-29; the spec's ``RewardPointBalance``). 0.3.0
+        read it as a document and raised on every real reply.
+        """
+        return await self._request_list("GET", f"/api/frames/{_id(frame_id)}/reward_points")
 
     async def adjust_reward_points(
         self, frame_id: str, category_ids: list[str], points: int
@@ -1374,21 +1399,22 @@ class SkylightAPI:
         routine: bool = False,
         reward_points: int | None = None,
     ) -> dict[str, Any]:
-        """Add an unscheduled item to the frame's Task Box (JSON:API POST).
+        """Add an unscheduled item to the frame's Task Box — a flat POST body.
 
         Task box items carry no date — the frame assigns them to a day later.
+        The JSON:API envelope this once sent is refused 422 ("Summary can't be
+        blank"); the flat body answers 201 with the item — verified live
+        2026-12-29 (skylight-cli audit) and again through this library. Nulls
+        are sent, not omitted; a flat ``points`` key is silently ignored.
         """
-        doc = _jsonapi_doc(
-            "task_box_item",
-            {
-                "summary": summary,
-                "emoji_icon": emoji_icon,
-                "routine": routine,
-                "reward_points": reward_points,
-            },
-        )
+        body = {
+            "summary": summary,
+            "emoji_icon": emoji_icon,
+            "routine": routine,
+            "reward_points": reward_points,
+        }
         return await self._request_json(
-            "POST", f"/api/frames/{_id(frame_id)}/task_box/items", json_body=doc
+            "POST", f"/api/frames/{_id(frame_id)}/task_box/items", json_body=body
         )
 
     # ── Photos / media ──────────────────────────────────────────────────

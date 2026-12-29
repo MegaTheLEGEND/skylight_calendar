@@ -147,7 +147,7 @@ class ListsOkGuardTests(unittest.TestCase):
 
     @staticmethod
     def coordinator_scope():
-        """The real _async_update_data, _data_rows and __init__ (on a stub base), compiled from source."""
+        """The real _async_update_data, data_rows and __init__ (on a stub base), compiled from source."""
         import ast
         from datetime import timedelta
 
@@ -157,19 +157,19 @@ class ListsOkGuardTests(unittest.TestCase):
         cls = next(c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "SkylightListsCoordinator")
         method = next(m for m in cls.body if isinstance(m, ast.AsyncFunctionDef) and m.name == "_async_update_data")
         init = next(m for m in cls.body if isinstance(m, ast.FunctionDef) and m.name == "__init__")
-        rows_fn = load_api_module()._data_rows
+        rows_fn = load_api_module().data_rows
 
         class StubBase:
             def __init__(self, *args, **kwargs):
                 self.base_kwargs = kwargs
 
         probe = ast.ClassDef(name="Probe", bases=[ast.Name(id="DataUpdateCoordinator", ctx=ast.Load())], keywords=[], body=[init], decorator_list=[])
-        # the real exception classes: _data_rows is the vendored function and raises them
+        # the real exception classes: data_rows is the vendored function and raises them
         mod = load_api_module()
         scope = {"_LOGGER": NS(warning=lambda *a, **k: None), "ConfigEntryAuthFailed": type("ConfigEntryAuthFailed", (Exception,), {}),
                  "UpdateFailed": type("UpdateFailed", (Exception,), {}), "SkylightAuthError": mod.SkylightAuthError,
                  "SkylightAPIError": mod.SkylightAPIError, "timedelta": timedelta, "Any": object,
-                 "DOMAIN": "skylight", "LISTS_SCAN_INTERVAL": 120, "DataUpdateCoordinator": StubBase, "_data_rows": rows_fn}
+                 "DOMAIN": "skylight", "LISTS_SCAN_INTERVAL": 120, "DataUpdateCoordinator": StubBase, "data_rows": rows_fn}
         future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
         exec(compile(ast.fix_missing_locations(ast.Module(body=[future, method, probe], type_ignores=[])), src, "exec"), scope)  # noqa: S102
         return scope

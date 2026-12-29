@@ -17,6 +17,7 @@ from .client import (
     SkylightAPI,
     TokenUpdateCallback,
     auth_error_message,
+    data_rows,
     exchange_authorization_code,
     exchange_refresh_token,
     frame_plus,
@@ -48,13 +49,14 @@ from .password_login import (
     async_fetch_authorization_code,
 )
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 __all__ = [
     # Client
     "SkylightAPI",
     "TokenUpdateCallback",
     "auth_error_message",
+    "data_rows",
     "frame_plus",
     "message_row",
     # OAuth helpers

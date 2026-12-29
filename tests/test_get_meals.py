@@ -37,7 +37,7 @@ def load_scope() -> dict:
     assert not missing, f"sensor helpers missing: {sorted(missing)}"
     api = load_api_module()
     scope.update(
-        _data_rows=api._data_rows, SkylightAPIError=api.SkylightAPIError, _GET_MEALS_MAX_DAYS=366,
+        data_rows=api.data_rows, SkylightAPIError=api.SkylightAPIError, _GET_MEALS_MAX_DAYS=366,
         HomeAssistantError=HomeAssistantError,
         dt_util=NS(now=lambda: datetime(2026, 12, 15, 12, 0), get_default_time_zone=lambda: "UTC"),
         date=date, timedelta=timedelta, Mapping=Mapping, Any=Any,
@@ -167,7 +167,7 @@ class SchemaAndRegistrationTests(unittest.TestCase):
         node = next(n for n in tree.body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "GET_MEALS_SCHEMA")
         keys = {a.args[0].value for a in ast.walk(node.value) if isinstance(a, ast.Call) and getattr(a.func, "attr", "") in ("Required", "Optional")}
         self.assertEqual(keys, {"start", "end", "slot"})
-        self.assertTrue(hasattr(load_api_module(), "_data_rows"))
+        self.assertTrue(hasattr(load_api_module(), "data_rows"))
 
     def test_registered_as_a_response_service(self):
         src = (PKG / "__init__.py").read_text(encoding="utf-8")

@@ -67,9 +67,9 @@ from .lib.skylight_api import (
     SkylightAPI,
     SkylightAPIError,
     SkylightAuthError,
+    data_rows,
     frame_plus,
 )
-from .lib.skylight_api.client import _data_rows
 from .sensor import (
     _all_meal_rows,
     _attrs_of,
@@ -1015,7 +1015,7 @@ async def _get_meals(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -
             f"get_meals covers at most a year at a time ({_GET_MEALS_MAX_DAYS} days); ask for a narrower range."
         )
     raw = await api.get_meals(frame_id, start.isoformat(), end.isoformat())
-    rows = _data_rows(raw, "meals/sittings")
+    rows = data_rows(raw, "meals/sittings")
     categories = await api.get_meal_categories(frame_id)
     included = raw.get("included")
     bundle = {
@@ -1073,7 +1073,7 @@ async def _get_recipes(api: SkylightAPI, frame_id: str, data: Mapping[str, Any])
     query = (data.get("query") or "").strip().casefold()
     wanted = (data.get("slot") or "").strip().casefold()
     raw = await api.get_recipes(frame_id)
-    rows = _data_rows(raw, "meals/recipes")
+    rows = data_rows(raw, "meals/recipes")
     cats, _ = _meal_included_maps({"meals_included": raw.get("included")})
     recipes: list[dict[str, Any]] = []
     for row in rows:
