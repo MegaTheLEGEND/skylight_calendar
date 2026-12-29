@@ -397,7 +397,7 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 | `skylight.upload_media` | Send a photo or short video to the frame. See [Uploading photos and videos](#uploading-photos-and-videos). |
 | `skylight.create_event` | Add a calendar event, optionally for one or more family members. `calendar` puts it on a connected calendar instead of the frame's own. See [Creating calendar events](#creating-calendar-events). |
 | `skylight.get_calendars` | List the calendars connected to the frame (name, account, IDs and whether each is editable), for the `calendar` field. Returns data. |
-| `skylight.get_photos` | List the photos and videos on the frame with their IDs, newest first, to find the `message_id` for `delete_photo`. Returns data. |
+| `skylight.get_photos` | List the photos and videos on the frame with their IDs, newest first, to find the `photo_id` for `delete_photo` (`message_id` is the old field name, still accepted). Returns data. |
 | `skylight.get_events` | List events with their IDs and family members. Returns data. |
 | `skylight.get_meals` | List planned meals between two dates with slot, recipe and per-date counts. Returns data. |
 | `skylight.get_recipes` | List every recipe saved on the frame with its ID, text and meal slot, including recipes that aren't on the meal plan. Returns data. |
@@ -422,7 +422,7 @@ All actions are in the `skylight` domain, and you can try them in **Developer To
 
 **Who can run them.** When a signed-in Home Assistant user runs an action (from Developer Tools, a dashboard button and so on), that user needs control of the frame's calendar entity, and `upload_media` and `delete_photo` also need an administrator. Calls with no user attached, such as most automations, are allowed.
 
-**Finding IDs.** Family member `category_id`s, meal slot `meal_category_id`s and `recipe_id`s are in the sensor attributes above. For example, `sensor.<frame>_chores_today` lists each chore's `assignee_id`, and `sensor.<frame>_meals_today` shows each meal's recipe and slot. Meal slot IDs differ per account, so don't copy one from another household: each Breakfast/Lunch/Dinner/Snack sensor shows its own as `category_id`. A list's `list_id` is the last part of the matching todo entity's unique ID. A photo or video's `message_id` comes from `skylight.get_photos`, or the `id` attribute of `image.<frame>_latest_photo` for the newest one.
+**Finding IDs.** Family member `category_id`s, meal slot `meal_category_id`s and `recipe_id`s are in the sensor attributes above. For example, `sensor.<frame>_chores_today` lists each chore's `assignee_id`, and `sensor.<frame>_meals_today` shows each meal's recipe and slot. Meal slot IDs differ per account, so don't copy one from another household: each Breakfast/Lunch/Dinner/Snack sensor shows its own as `category_id`. A list's `list_id` is the last part of the matching todo entity's unique ID. A photo or video's `photo_id` (`message_id` is the old field name, still accepted) comes from `skylight.get_photos`, or the `id` attribute of `image.<frame>_latest_photo` for the newest one.
 
 ```yaml
 # Plan Tuesday's dinner and send the ingredients to the grocery list
@@ -576,7 +576,7 @@ After an upload, `image.<frame>_latest_photo` refreshes within a few seconds ins
   response_variable: photos
 - action: skylight.delete_photo
   data:
-    message_id: "{{ photos.photos[0].id }}"
+    photo_id: "{{ photos.photos[0].id }}"
 ```
 
 ---

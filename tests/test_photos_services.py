@@ -22,13 +22,13 @@ from test_service_authorization import load_exact_nodes
 PKG = Path(__file__).resolve().parents[1] / "custom_components" / "skylight"
 
 
-def photo(message_id, caption="REPRO cache test", asset_type="photo", **extra):
-    attrs = {"id": message_id, "asset_type": asset_type, "status": "downloaded",
+def photo(photo_id, caption="REPRO cache test", asset_type="photo", **extra):
+    attrs = {"id": photo_id, "asset_type": asset_type, "status": "downloaded",
              "sender_id": "1234567", "created_at": "2026-12-14T16:08:56.283Z"}
     if caption is not None:
         attrs["caption"] = caption
     attrs.update(extra)
-    return {"id": message_id, "type": "message_status", "attributes": attrs}
+    return {"id": photo_id, "type": "message_status", "attributes": attrs}
 
 
 def page(items, has_next=False, next_token=None):
@@ -59,24 +59,25 @@ class FeedAPI:
         self.tokens.append(page_token)
         return self.pages.get(page_token, page([]))
 
-    async def get_photo(self, frame_id, message_id):
-        self.detail_calls.append((frame_id, message_id))
-        if message_id in self.fail:
+    async def get_photo(self, frame_id, photo_id):
+        self.detail_calls.append((frame_id, photo_id))
+        if photo_id in self.fail:
             raise self.error
-        attrs = self.details.get(message_id)
+        attrs = self.details.get(photo_id)
         return dict(attrs) if isinstance(attrs, dict) else {}
 
-    async def delete_photo(self, frame_id, message_id):
-        self.deletes.append((frame_id, message_id))
+    async def delete_photo(self, frame_id, photo_id):
+        self.deletes.append((frame_id, photo_id))
 
 
 def load_real_schemas():
     """The two schemas as written, with real voluptuous and ``cv`` stubbed."""
     tree = ast.parse((PKG / "__init__.py").read_text(encoding="utf-8"))
     wanted = {"_FRAME_ID_FIELD", "_ID", "DELETE_PHOTO_SCHEMA", "GET_PHOTOS_SCHEMA"}
-    nodes = [n for n in tree.body if isinstance(n, ast.Assign)
-             and any(isinstance(t, ast.Name) and t.id in wanted for t in n.targets)]
-    assert len(nodes) == 4, f"missing schema nodes: {wanted}"
+    nodes = [n for n in tree.body if (isinstance(n, ast.Assign)
+             and any(isinstance(t, ast.Name) and t.id in wanted for t in n.targets))
+             or (isinstance(n, ast.FunctionDef) and n.name == "_has_one_photo_id")]
+    assert len(nodes) == 5, f"missing schema nodes: {wanted} + _has_one_photo_id"
     scope = {"vol": vol, "cv": NS(string=str)}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(PKG / "__init__.py"), "exec"), scope)
     return scope
@@ -224,13 +225,23 @@ class PhotoSchemasTests(unittest.TestCase):
             with self.subTest(limit=bad), self.assertRaises(vol.Invalid):
                 schema({"limit": bad})
 
-    def test_delete_photo_requires_a_valid_message_id(self):
+    def test_delete_photo_requires_a_valid_photo_id(self):
         # Same rule as every other path-bound id (see test_path_id_validation).
         schema = self.schemas["DELETE_PHOTO_SCHEMA"]
-        self.assertEqual(schema({"message_id": "1962469057"}), {"message_id": "1962469057"})
+        self.assertEqual(schema({"photo_id": "1962469057"}), {"photo_id": "1962469057"})
         for bad in ("../lists/42", "..", "1?x=1", ""):
-            with self.subTest(message_id=bad), self.assertRaises(vol.Invalid):
-                schema({"message_id": bad})
+            with self.subTest(photo_id=bad), self.assertRaises(vol.Invalid):
+                schema({"photo_id": bad})
+
+    def test_delete_photo_takes_photo_id_or_the_old_message_id_exactly_one(self):
+        # message_id is the wire's word for an upload and the field's old name:
+        # still accepted so existing automations keep working, never both or neither.
+        schema = self.schemas["DELETE_PHOTO_SCHEMA"]
+        self.assertEqual(schema({"message_id": "1234567"}), {"message_id": "1234567"})
+        self.assertEqual(schema({"photo_id": "1234567", "frame_id": "f"}), {"photo_id": "1234567", "frame_id": "f"})
+        for data in ({}, {"frame_id": "f"}, {"photo_id": "1", "message_id": "1"}):
+            with self.subTest(data=data), self.assertRaises(vol.Invalid):
+                schema(data)
 
 
 class DeletePhotoTests(unittest.TestCase):
@@ -238,10 +249,21 @@ class DeletePhotoTests(unittest.TestCase):
     def setUpClass(cls):
         cls.scope = load_exact_nodes()
 
-    def test_deletes_the_message_on_the_frame(self):
+    def test_deletes_the_photo_on_the_frame(self):
         api = FeedAPI({})
-        asyncio.run(self.scope["_delete_photo"](api, "f1", {"message_id": "1234567"}))
+        asyncio.run(self.scope["_delete_photo"](api, "f1", {"photo_id": "1234567"}))
         self.assertEqual(api.deletes, [("f1", "1234567")])
+
+    def test_the_old_message_id_still_deletes_and_warns_once(self):
+        api = FeedAPI({})
+        self.scope["DEPRECATED_FIELDS_WARNED"].clear()
+        with self.assertLogs("offline", level="WARNING") as logs:
+            for _ in range(2):
+                asyncio.run(self.scope["_delete_photo"](api, "f1", {"message_id": "1234567"}))
+        self.assertEqual(api.deletes, [("f1", "1234567"), ("f1", "1234567")])
+        self.assertEqual(len(logs.records), 1, [r.getMessage() for r in logs.records])
+        self.assertIn("'message_id' is deprecated, use 'photo_id'", logs.records[0].getMessage())
+        self.scope["DEPRECATED_FIELDS_WARNED"].clear()
 
     def test_is_a_write_service_on_the_photos_coordinator(self):
         entries = {name: (key, action) for name, _schema, key, action in self.scope["_WRITE_SERVICES"]}

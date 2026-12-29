@@ -373,7 +373,7 @@ class ApiHttpTests(unittest.IsolatedAsyncioTestCase):
                 await self.api._request("POST", good)
             self.assertRegex(str(ctx.exception), r"→ 4\d\d:")
 
-    async def test_delete_photo_deletes_the_message_resource(self):
+    async def test_delete_photo_deletes_the_wire_message_resource(self):
         await self.api.delete_photo("f1", "1111111")
         self.assertEqual(self.log[0][:3], ("DELETE", "/api/frames/f1/messages/1111111", None))
         self.assertEqual(self.log[0][3], "Bearer access")
@@ -382,20 +382,20 @@ class ApiHttpTests(unittest.IsolatedAsyncioTestCase):
         # Like delete_list / delete_chore: no payload is expected back.
         self.assertIsNone(await self.api.delete_photo("f1", "gone"))
 
-    async def test_a_traversal_message_id_never_becomes_a_request(self):
+    async def test_a_traversal_photo_id_never_becomes_a_request(self):
         with self.assertRaises(self.mod.SkylightAPIError) as ctx:
             await self.api.delete_photo("f1", "../../frames/other/messages/1")
         self.assertIn("not an identifier", str(ctx.exception))
         self.assertEqual(self.log, [])
 
-    async def test_messages_feed_starts_at_the_first_page(self):
+    async def test_photos_feed_starts_at_the_first_page(self):
         resp = await self.api.get_photos("f1")
         self.assertEqual(self.log[0][:2], ("GET", "/api/frames/f1/messages"))
         self.assertEqual(self.log[0][2], {"page_token": "__START__"})
         self.assertEqual([item["id"] for item in resp["data"]], ["1111111", "2222222"])
         self.assertEqual(resp["meta"]["next_page_token"], "t2")
 
-    async def test_messages_feed_follows_the_page_token(self):
+    async def test_photos_feed_follows_the_page_token(self):
         resp = await self.api.get_photos("f1", "t2")
         self.assertEqual(self.log[0][2], {"page_token": "t2"})
         self.assertEqual([item["id"] for item in resp["data"]], ["3333333"])
@@ -687,7 +687,7 @@ class GetMessageHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attrs, {"caption": "Sunday brunch", "sender_name": "Grandma"})
         self.assertEqual([e[:2] for e in self.log if e[1].endswith("/messages/1111111")], [("GET", "/api/frames/f1/messages/1111111")])
 
-    async def test_an_unsafe_message_id_is_refused_before_any_request(self):
+    async def test_an_unsafe_photo_id_is_refused_before_any_request(self):
         for bad in ("../frames/other/messages/1", "..", "1?x=1"):
             with self.subTest(id=bad), self.assertRaises(self.mod.SkylightAPIError) as ctx:
                 await self.api.get_photo("f1", bad)
