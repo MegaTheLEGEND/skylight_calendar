@@ -8,7 +8,7 @@ published release. This script makes that copy and verifies it.
     python scripts/vendor_skylight_api.py --source /repos/skylight-api --version 0.3.0
     python scripts/vendor_skylight_api.py --check
 
---source is a clone of devinslick/skylight-api that has the tag v<version>.
+--source is a clone of skylight-community/skylight-api that has the tag v<version>.
 The package is read with `git archive`, never pip, so the copy is offline and
 deterministic. VENDORED.md records the version and a sha256 per file; --check
 recomputes them and exits 1 on any drift (CI runs it). Never edit the vendored
@@ -34,7 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "custom_components" / "skylight" / "lib"
 PKG = LIB / "skylight_api"
 MANIFEST = LIB / "VENDORED.md"
-UPSTREAM = "https://github.com/devinslick/skylight-api"
+UPSTREAM = "https://github.com/skylight-community/skylight-api"
 PACKAGE = "skylight_api"
 
 
@@ -145,7 +145,7 @@ def check() -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--source", type=Path, help="a clone of devinslick/skylight-api holding the tag")
+    parser.add_argument("--source", type=Path, help="a clone of skylight-community/skylight-api holding the tag")
     parser.add_argument("--version", help="the release to vendor, e.g. 0.3.0 (tag v0.3.0)")
     parser.add_argument("--check", action="store_true", help="verify the vendored copy against VENDORED.md")
     args = parser.parse_args()

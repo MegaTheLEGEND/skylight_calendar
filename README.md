@@ -42,7 +42,7 @@ Every step works from a web browser on any computer, phone or tablet that can op
 
 Click this button to open Skylight in your Home Assistant's Marketplace:
 
-[![Open your Home Assistant instance and open a repository inside the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=megathelegend&repository=skylight_calendar&category=integration)
+[![Open your Home Assistant instance and open a repository inside the Marketplace.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=skylight-community&repository=skylight_calendar&category=integration)
 
 Then select **Install**, check the version, select **Install** again, restart Home Assistant if asked, and continue with [Setup](#setup). Or step by step:
 
@@ -54,7 +54,7 @@ Then select **Install**, check the version, select **Install** again, restart Ho
 4. If asked to restart, use the restart repair under **Settings → System → Repairs**.
 5. Continue with [Setup](#setup).
 
-If the search doesn't find it, your instance's catalog predates Skylight's listing (2026-12-14). The Marketplace refreshes its catalog every six hours, or restart Home Assistant to refresh it now. **Add from link** with `https://github.com/MegaTheLEGEND/skylight_calendar` works as a fallback (choose **Integration** if asked; adding a link needs the Marketplace connected to a GitHub account).
+If the search doesn't find it, your instance's catalog predates Skylight's listing (2026-12-14). The Marketplace refreshes its catalog every six hours, or restart Home Assistant to refresh it now. **Add from link** with `https://github.com/skylight-community/skylight_calendar` works as a fallback (choose **Integration** if asked; adding a link needs the Marketplace connected to a GitHub account).
 
 You're told when updates are available. Installs made through HACS on an older release were moved to the Marketplace automatically by Home Assistant 2026.11.
 
@@ -66,7 +66,7 @@ You need a folder named `skylight` inside the `custom_components` folder of your
 <configuration folder>/custom_components/skylight/manifest.json
 ```
 
-**1. Download the integration.** On the [repository page](https://github.com/MegaTheLEGEND/skylight_calendar), select **Code → Download ZIP** (or download a `.zip` from the [Releases page](https://github.com/MegaTheLEGEND/skylight_calendar/releases) when one is published). Then unzip it:
+**1. Download the integration.** On the [repository page](https://github.com/skylight-community/skylight_calendar), select **Code → Download ZIP** (or download a `.zip` from the [Releases page](https://github.com/skylight-community/skylight_calendar/releases) when one is published). Then unzip it:
 
 - **Windows:** right-click the file → **Extract All…**
 - **macOS:** double-click the file.
@@ -106,7 +106,7 @@ To update a manual install later, replace the `skylight` folder with the new one
 ## Client library
 
 The integration talks to Skylight through
-[`skylight_api`](https://github.com/devinslick/skylight-api), vendored as a
+[`skylight_api`](https://github.com/skylight-community/skylight-api), vendored as a
 byte-exact copy of a published release under
 `custom_components/skylight/lib/skylight_api/` — a custom integration cannot
 declare pip requirements, so the library ships inside the component.
@@ -693,7 +693,7 @@ data:
 | A chore added to a list isn't shown yet | The list refreshes on its next poll, about ten seconds after a change. Wait for it rather than adding the chore again. |
 | "Wrong email or password" | Check that the same email and password sign you in to the Skylight app. If you've forgotten the password, reset it from Skylight's sign-in page. |
 | A calendar I disconnected (or renamed) still shows | A source calendar the frame no longer lists goes **unavailable** on the next poll and its entity is removed when the integration next reloads; a calendar that comes back reuses the same entity. A renamed calendar keeps its entity id and shows the new name after the next poll. |
-| Setup shows a link and asks for a code | Signing in directly didn't work (Skylight may have changed its page). Follow the steps on screen, and please [open an issue](https://github.com/MegaTheLEGEND/skylight_calendar/issues) with the warning from **Settings → System → Logs**. |
+| Setup shows a link and asks for a code | Signing in directly didn't work (Skylight may have changed its page). Follow the steps on screen, and please [open an issue](https://github.com/skylight-community/skylight_calendar/issues) with the warning from **Settings → System → Logs**. |
 | Browser sign-in keeps returning to the sign-in page | Try another browser or a private window, or clear cookies for `ourskylight.com`. |
 | Calendar shows no events | Events are polled 14 days back to 60 days ahead; other dates are fetched when you view them. If that fetch fails (Skylight unreachable), only the polled range is shown and the log says `showing the polled window only`. |
 | A new list doesn't appear | Wait for the next lists poll (2 minutes by default) or reload the integration. |
@@ -705,7 +705,7 @@ data:
 | `... uploads are limited to 50 MB.` | The file is too big for Home Assistant to read into memory. Trim or compress it, or send a shorter clip. |
 | `... → 200 with a non-JSON body`, `... non-JSON response`, `... unexpected response shape`, `... → 200 but malformed ...; cannot upload` | Skylight's API answered with a web page or an unexpected document instead of data — maintenance, a captive portal or a WAF page. Try again later; if it persists, check the host's network and DNS. |
 | `Initial photos refresh failed — continuing without it for now` (or `Initial Buddy refresh failed ...`) | The photo feed or the Buddy list didn't answer during setup; the rest of the integration came up and the missing entities appear on the next poll. The warning appears once per setup; the reason after the colon says why. Recurring poll failures show as Home Assistant's own `Error fetching skylight … data` lines. An authentication failure during that first refresh fails setup and raises the re-auth prompt instead. |
-| Ticking a timed repeating chore fails with `422` | Update to the latest version ([#18](https://github.com/MegaTheLEGEND/skylight_calendar/issues/18)). |
+| Ticking a timed repeating chore fails with `422` | Update to the latest version ([#18](https://github.com/skylight-community/skylight_calendar/issues/18)). |
 
 For more detail, turn on debug logging, reproduce the problem, then look in **Settings → System → Logs**. Either select **Enable debug logging** on the Skylight integration's page, or add this to `configuration.yaml` and restart:
 
@@ -716,7 +716,7 @@ logger:
     custom_components.skylight: debug
 ```
 
-When you [open an issue](https://github.com/MegaTheLEGEND/skylight_calendar/issues), include the relevant log lines with tokens and personal details removed.
+When you [open an issue](https://github.com/skylight-community/skylight_calendar/issues), include the relevant log lines with tokens and personal details removed.
 
 ---
 
@@ -781,7 +781,7 @@ Whether something new becomes a sensor, a switch, a button or a service is decid
 
 ## Credits
 
-[MegaTheLEGEND/skylight_calendar](https://github.com/MegaTheLEGEND/skylight_calendar). OAuth2 rewrite and platform expansion by [@devinslick](https://github.com/devinslick) (thank you so much!). Chore features by [@Shafty199](https://github.com/Shafty199).
+[MegaTheLEGEND/skylight_calendar](https://github.com/skylight-community/skylight_calendar). OAuth2 rewrite and platform expansion by [@devinslick](https://github.com/devinslick) (thank you so much!). Chore features by [@Shafty199](https://github.com/Shafty199).
 
 ## License
 

@@ -4,9 +4,9 @@
   "categories": ["productivity_information.calendars_todos", "productivity_information.shopping_groceries"],
   "codeowners": ["@megathelegend", "@devinslick"],
   "config_flow": true,
-  "documentation": "https://github.com/MegaTheLEGEND/skylight_calendar",
+  "documentation": "https://github.com/skylight-community/skylight_calendar",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/MegaTheLEGEND/skylight_calendar/issues",
+  "issue_tracker": "https://github.com/skylight-community/skylight_calendar/issues",
   "version": "3.6.0"
 }

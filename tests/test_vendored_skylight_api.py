@@ -53,7 +53,7 @@ class VendoredPackageTests(unittest.TestCase):
     def test_the_manifest_names_the_release_and_its_tag(self) -> None:
         text = MANIFEST.read_text(encoding="utf-8")
         self.assertIsNotNone(re.search(r"^# Vendored: skylight_api \d+\.\d+\.\d+$", text, re.MULTILINE))
-        self.assertIn("devinslick/skylight-api", text)
+        self.assertIn("https://github.com/skylight-community/skylight-api", text)
         self.assertIn(f"`v{manifest_version()}`", text)
         self.assertIn("git archive", text)
 

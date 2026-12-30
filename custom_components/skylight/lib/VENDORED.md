@@ -1,6 +1,6 @@
 # Vendored: skylight_api 0.3.1
 
-Source: https://github.com/devinslick/skylight-api at tag `v0.3.1` (commit `8f1ce07e585b`), read with `git archive`
+Source: https://github.com/skylight-community/skylight-api at tag `v0.3.1` (commit `8f1ce07e585b`), read with `git archive`
 on 2026-12-29 by `scripts/vendor_skylight_api.py`. A byte-exact copy of the published
 release — do not edit it here; fix the library, release, re-vendor. The integration's
 wire behaviour is this package's, and `skills/skylight-api` in that repo is the wire's
