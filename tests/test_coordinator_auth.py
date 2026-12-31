@@ -32,7 +32,7 @@ class ConfigEntryAuthFailed(Exception):
     pass
 
 
-# The client's real error classes (lib/VENDORED.md): the coordinator catches them and
+# The client's real error classes (skylight_api): the coordinator catches them and
 # data_rows raises them — one set of classes everywhere in this rig.
 _mod = load_api_module()
 SkylightAPIError = _mod.SkylightAPIError
@@ -54,7 +54,7 @@ SCOPE = {
 
 def _load_data_rows():
     # the lists coordinator validates its collection through the client's
-    # data_rows; the vendored package (lib/VENDORED.md) is the real one
+    # data_rows; the installed skylight_api package is the real one
     from test_api_http import load_api_module
 
     return load_api_module().data_rows

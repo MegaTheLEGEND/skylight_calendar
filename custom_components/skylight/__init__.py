@@ -28,6 +28,13 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
+from skylight_api import (
+    SkylightAPI,
+    SkylightAPIError,
+    SkylightAuthError,
+    data_rows,
+    frame_plus,
+)
 
 from .buddy import SkylightBuddyCoordinator
 from .chore_ids import split_chore_uid
@@ -63,13 +70,6 @@ from .coordinator import (
     SkylightSensorCoordinator,
 )
 from .errors import raise_write_error
-from .lib.skylight_api import (
-    SkylightAPI,
-    SkylightAPIError,
-    SkylightAuthError,
-    data_rows,
-    frame_plus,
-)
 from .sensor import (
     _all_meal_rows,
     _attrs_of,

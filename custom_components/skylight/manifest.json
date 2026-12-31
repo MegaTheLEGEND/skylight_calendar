@@ -8,5 +8,6 @@
   "integration_type": "hub",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/skylight-community/skylight_calendar/issues",
+  "requirements": ["skylight_api==0.3.1"],
   "version": "3.6.0"
 }

@@ -164,7 +164,7 @@ class ListsOkGuardTests(unittest.TestCase):
                 self.base_kwargs = kwargs
 
         probe = ast.ClassDef(name="Probe", bases=[ast.Name(id="DataUpdateCoordinator", ctx=ast.Load())], keywords=[], body=[init], decorator_list=[])
-        # the real exception classes: data_rows is the vendored function and raises them
+        # the real exception classes: data_rows is the library function and raises them
         mod = load_api_module()
         scope = {"_LOGGER": NS(warning=lambda *a, **k: None), "ConfigEntryAuthFailed": type("ConfigEntryAuthFailed", (Exception,), {}),
                  "UpdateFailed": type("UpdateFailed", (Exception,), {}), "SkylightAuthError": mod.SkylightAuthError,

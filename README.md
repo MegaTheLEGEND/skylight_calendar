@@ -106,18 +106,10 @@ To update a manual install later, replace the `skylight` folder with the new one
 ## Client library
 
 The integration talks to Skylight through
-[`skylight_api`](https://github.com/skylight-community/skylight-api), vendored as a
-byte-exact copy of a published release under
-`custom_components/skylight/lib/skylight_api/` — a custom integration cannot
-declare pip requirements, so the library ships inside the component.
-`custom_components/skylight/lib/VENDORED.md` records the release, the tag's
-commit and a sha256 per file, and CI fails if any file drifts. Never edit the
-copy: fix the library, release, and re-vendor.
-
-```bash
-python scripts/vendor_skylight_api.py --source /path/to/skylight-api --version 0.3.1
-python scripts/vendor_skylight_api.py --check
-```
+[`skylight_api`](https://github.com/skylight-community/skylight-api), pinned in
+the integration manifest — Home Assistant installs it at setup, and the test
+suite runs against the same pinned version, so what the tests exercise is what
+deploys. Never vendor a copy: fix the library, release, and bump the pin.
 
 That repository is also the wire's source of truth — an OpenAPI contract with
 per-operation provenance and per-domain digests under `skills/skylight-api/` —

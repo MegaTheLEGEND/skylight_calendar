@@ -2,6 +2,3 @@
 # installs ruff==0.17.6), so a version bump is a rule change — do it on purpose.
 target-version = "py313"
 
-# The vendored skylight_api package is a byte-exact copy of a published release
-# (custom_components/skylight/lib/VENDORED.md); it is linted in its own repo.
-extend-exclude = ["custom_components/skylight/lib"]

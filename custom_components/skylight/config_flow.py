@@ -36,6 +36,12 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
+from skylight_api import (
+    SkylightAPI,
+    SkylightAPIError,
+    SkylightAuthError,
+    exchange_authorization_code,
+)
 
 from .const import (
     CONF_ACCESS_TOKEN,
@@ -53,16 +59,10 @@ from .const import (
     SCAN_INTERVAL_OPTIONS,
     SLEEP_NOW_RECORD,
 )
-from .lib.skylight_api import (
-    SkylightAPI,
-    SkylightAPIError,
-    SkylightAuthError,
-    exchange_authorization_code,
-)
 
 CONF_MFA_CODE = "mfa_code"
 
-from .lib.skylight_api import (
+from skylight_api import (
     SkylightInvalidCredentials,
     SkylightInvalidMfaCode,
     SkylightLoginError,

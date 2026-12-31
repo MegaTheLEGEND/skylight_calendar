@@ -1,6 +1,6 @@
 """Constants for the Skylight Calendar integration."""
 
-from .lib.skylight_api import const as _wire
+from skylight_api import const as _wire
 
 DOMAIN = "skylight"
 
@@ -11,7 +11,7 @@ CONF_DEVICE_FINGERPRINT = "device_fingerprint"
 CONF_FRAME_ID = "frame_id"
 CONF_FRAME_NAME = "frame_name"
 
-# API — the wire constants live in the vendored client (lib/skylight_api/const.py);
+# API — the wire constants live in the skylight_api package (skylight_api/const.py);
 # these keep the names the config flow and the offline tests read, single-sourced.
 API_VERSION = _wire.API_VERSION
 BASE_URL = _wire.BASE_URL

@@ -61,7 +61,9 @@ class FramePlusTests(unittest.TestCase):
 
     def test_plus_access_is_gone(self):
         self.assertFalse(hasattr(self.mod, "get_plus_access") or hasattr(self.mod, "_plus_status"))
-        src = (PKG / "lib" / "skylight_api" / "client.py").read_text(encoding="utf-8")
+        import importlib
+
+        src = Path(importlib.import_module("skylight_api.client").__file__).read_text(encoding="utf-8")
         self.assertNotIn("def get_plus_access", src)
         self.assertNotIn("def _plus_status", src)
 

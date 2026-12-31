@@ -12,6 +12,13 @@ from homeassistant.config_entries import ConfigEntryAuthFailed
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
+from skylight_api import (
+    SkylightAPI,
+    SkylightAPIError,
+    SkylightAuthError,
+    data_rows,
+    frame_plus,
+)
 
 from .const import (
     CALENDAR_SCAN_INTERVAL,
@@ -20,13 +27,6 @@ from .const import (
     LISTS_SCAN_INTERVAL,
     PHOTOS_SCAN_INTERVAL,
     SENSOR_SCAN_INTERVAL,
-)
-from .lib.skylight_api import (
-    SkylightAPI,
-    SkylightAPIError,
-    SkylightAuthError,
-    data_rows,
-    frame_plus,
 )
 
 _LOGGER = logging.getLogger(__name__)

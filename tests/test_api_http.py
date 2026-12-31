@@ -1,9 +1,9 @@
 """HTTP-level tests of the real SkylightAPI client against a local fake server.
 
-The vendored client (lib/skylight_api) runs unmodified and makes real HTTP requests; only
+The client package (skylight_api) runs unmodified and makes real HTTP requests; only
 BASE_URL is pointed at an in-process aiohttp server that records each request
 and answers like Skylight does for the chore completion routes, including the
-422s from #10 and #18. No credentials or live vendor calls.
+422s from #10 and #18. No credentials or live API calls.
 
 Needs aiohttp (installed with Home Assistant); skipped without it.
 Run from the repository root: python -m unittest discover -s tests -v
@@ -11,7 +11,6 @@ Run from the repository root: python -m unittest discover -s tests -v
 from __future__ import annotations
 
 import importlib.util
-import sys
 import types
 import unittest
 import unittest.mock
@@ -29,19 +28,14 @@ ROOT = Path(__file__).resolve().parents[1]
 PKG_DIR = ROOT / "custom_components/skylight"
 
 
-LIB_DIR = PKG_DIR / "lib"
-
-
 def load_api_module():
-    """The vendored client module (skylight_api.client), imported for real.
+    """The installed client module (skylight_api.client), imported for real.
 
-    The integration ships the library under lib/ (see lib/VENDORED.md) and its
-    tests read the same names the component does. The package imports nothing
-    but the standard library and aiohttp — never Home Assistant — so no
-    AST shim is needed for it; the shims stay for the HA-dependent modules.
+    The manifest pins skylight_api==0.3.1, so the tests import the same
+    package the component deploys. The package imports nothing but the
+    standard library and aiohttp — never Home Assistant — so no AST shim
+    is needed for it; the shims stay for the HA-dependent modules.
     """
-    if str(LIB_DIR) not in sys.path:
-        sys.path.insert(0, str(LIB_DIR))
     return importlib.import_module("skylight_api.client")
 
 

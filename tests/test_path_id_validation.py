@@ -13,7 +13,7 @@ delete on one list into ``DELETE /api/frames/{fid}/chores/1`` — and enough
 
 The service schemas apply the same rule so users get a validation error
 instead of an API one. The static guard here catches the obvious forgets in
-the vendored client (``lib/skylight_api/client.py``) and is honest about what it
+the client package (``skylight_api/client.py``) and is honest about what it
 cannot see.
 
 Run from the repository root: python -m unittest discover -s tests -v
@@ -31,8 +31,8 @@ import voluptuous as vol
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "custom_components" / "skylight"
-# The vendored client is where paths are built now (lib/VENDORED.md).
-CLIENT_SRC = PKG / "lib" / "skylight_api" / "client.py"
+# The client package is where paths are built now.
+CLIENT_SRC = Path(importlib.util.find_spec("skylight_api.client").origin)
 ID_NAMES = ("frame_id", "device_id", "alarm_id", "event_id", "list_id", "item_id",
             "chore_id", "reward_id", "recipe_id", "photo_id", "message_id")
 

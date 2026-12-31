@@ -13,11 +13,11 @@ from typing import Any
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from skylight_api import SkylightAPI, SkylightAPIError, SkylightAuthError
 
 from .const import DOMAIN
 from .coordinator import SkylightFrameCoordinator
 from .errors import raise_write_error
-from .lib.skylight_api import SkylightAPI, SkylightAPIError, SkylightAuthError
 
 
 class SkylightDeviceEntity(CoordinatorEntity[SkylightFrameCoordinator]):

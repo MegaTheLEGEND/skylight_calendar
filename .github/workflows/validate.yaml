@@ -28,5 +28,3 @@ jobs:
       # Pinned: the rule set is ruff's default for this version, so a version bump is a rule change.
       - run: python -m pip install ruff==0.17.6
       - run: ruff check custom_components/skylight
-      # The vendored skylight_api copy must match VENDORED.md byte for byte.
-      - run: python scripts/vendor_skylight_api.py --check

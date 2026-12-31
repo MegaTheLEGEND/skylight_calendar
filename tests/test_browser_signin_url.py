@@ -34,7 +34,7 @@ PKG = Path(__file__).resolve().parents[1] / "custom_components/skylight"
 
 def _load_const():
     pkg = types.ModuleType("skylight_const_pkg_for_test")
-    pkg.__path__ = [str(PKG)]  # const.py re-exports the wire constants from lib/, a sibling package
+    pkg.__path__ = [str(PKG)]  # const.py re-exports the wire constants from the skylight_api package
     sys.modules[pkg.__name__] = pkg
     spec = importlib.util.spec_from_file_location(f"{pkg.__name__}.const", PKG / "const.py")
     module = importlib.util.module_from_spec(spec)

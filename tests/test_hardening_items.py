@@ -144,7 +144,7 @@ class SingleFlightTests(unittest.IsolatedAsyncioTestCase):
 
 class RefreshOwnershipTests(unittest.TestCase):
     def test_the_component_does_not_exchange_refresh_tokens_itself(self):
-        """Token refresh lives inside the vendored client's _refresh_access_token
+        """Token refresh lives inside the client's _refresh_access_token
         (single-flight, stale-token checked); no component module calls the
         library's standalone exchange."""
         from test_api_http import load_api_module

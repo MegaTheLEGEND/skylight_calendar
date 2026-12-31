@@ -61,7 +61,7 @@ def load_schema(name, helpers):
 
 
 def api_client():
-    """The real vendored client (lib/skylight_api), with the wire mocked at _request."""
+    """The real client (skylight_api), with the wire mocked at _request."""
     api = object.__new__(__import__("test_api_http").load_api_module().SkylightAPI)
     api._request = AsyncMock(return_value={"data": {}})
     return api

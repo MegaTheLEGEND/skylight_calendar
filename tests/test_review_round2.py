@@ -159,9 +159,9 @@ class LatestPhotoCacheTests(unittest.TestCase):
 
 class TokenRedactionTests(unittest.TestCase):
     def test_no_token_response_is_embedded_in_exception_text(self):
-        src = (PKG / "lib" / "skylight_api" / "client.py").read_text(encoding="utf-8")
+        src = Path(importlib.util.find_spec("skylight_api.client").origin).read_text(encoding="utf-8")
         self.assertNotIn("{data}", src)
-        self.assertEqual(src.count("(keys: {sorted(data)"), 3)  # the vendored client guards one more site
+        self.assertEqual(src.count("(keys: {sorted(data)"), 3)  # the client guards one more site
 
     def test_token_values_never_reach_config_flow_logs(self):
         # The config flow logs the exception text verbatim, so keeping tokens

@@ -354,7 +354,9 @@ class UploadSigningOffloadTests(unittest.TestCase):
     complete upload body is CPU-bound and must not run on the event loop."""
 
     def test_signing_runs_in_a_worker_thread(self):
-        src = (ROOT / "custom_components/skylight/lib/skylight_api/client.py").read_text(encoding="utf-8")
+        import importlib
+
+        src = Path(importlib.import_module("skylight_api.client").__file__).read_text(encoding="utf-8")
         start = src.index("async def upload_media")
         nxt = src.find("async def ", start + 1)
         body = src[start : nxt if nxt != -1 else len(src)]
