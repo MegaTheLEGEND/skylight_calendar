@@ -12,8 +12,7 @@ from __future__ import annotations
 from typing import NoReturn
 
 from homeassistant.exceptions import HomeAssistantError
-
-from .api import SkylightAuthError, auth_error_message
+from skylight_api import SkylightAuthError, auth_error_message
 
 
 def raise_write_error(

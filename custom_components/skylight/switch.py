@@ -25,8 +25,8 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_call_later, async_track_point_in_time
 from homeassistant.util import dt as dt_util
+from skylight_api import SkylightAPIError, SkylightAuthError
 
-from .api import SkylightAPIError, SkylightAuthError
 from .buddy import SkylightBuddyEntity, add_new_entities
 from .const import DOMAIN, SLEEP_NOW_RECORD
 from .entity import SkylightDeviceEntity

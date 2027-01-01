@@ -1,5 +1,7 @@
 """Constants for the Skylight Calendar integration."""
 
+from skylight_api import const as _wire
+
 DOMAIN = "skylight"
 
 # Config entry keys
@@ -9,19 +11,17 @@ CONF_DEVICE_FINGERPRINT = "device_fingerprint"
 CONF_FRAME_ID = "frame_id"
 CONF_FRAME_NAME = "frame_name"
 
-# API
-BASE_URL = "https://app.ourskylight.com"
-OAUTH_URL = "https://app.ourskylight.com/oauth/token"
-OAUTH_AUTHORIZE_URL = "https://app.ourskylight.com/oauth/authorize"
-OAUTH_REDIRECT_URI = "https://ourskylight.com/welcome"
-OAUTH_CLIENT_ID = "skylight-mobile"
-OAUTH_SCOPE = "everything"
-API_VERSION = "2026-05-01"
-CLIENT_ID = "skylight-mobile"
-USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
+# API — the wire constants live in the skylight_api package (skylight_api/const.py);
+# these keep the names the config flow and the offline tests read, single-sourced.
+API_VERSION = _wire.API_VERSION
+BASE_URL = _wire.BASE_URL
+OAUTH_AUTHORIZE_URL = _wire.OAUTH_AUTHORIZE_URL
+OAUTH_CLIENT_ID = _wire.OAUTH_CLIENT_ID
+OAUTH_REDIRECT_URI = _wire.OAUTH_REDIRECT_URI
+OAUTH_SCOPE = _wire.OAUTH_SCOPE
+OAUTH_URL = _wire.OAUTH_URL
+USER_AGENT = _wire.USER_AGENT
+CLIENT_ID = OAUTH_CLIENT_ID
 
 # Update intervals (seconds) — defaults, overridable per entry via the options
 # flow.

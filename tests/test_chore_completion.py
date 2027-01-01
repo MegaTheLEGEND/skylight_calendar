@@ -43,7 +43,7 @@ def local_date(value):
 
 def load_schema(name, helpers):
     scope = load_exact_nodes()
-    scope.update(CHORE_COMPLETE_STATUSES=frozenset({"complete", "completed"}), _frame_plus=__import__("test_api_http").load_api_module()._frame_plus, vol=vol, cv=NS(string=string, date=local_date,
+    scope.update(CHORE_COMPLETE_STATUSES=frozenset({"complete", "completed"}), frame_plus=__import__("test_api_http").load_api_module().frame_plus, vol=vol, cv=NS(string=string, date=local_date,
         boolean=bool, ensure_list=lambda v: v if isinstance(v, list) else [v]))
     tree = ast.parse((ROOT / "custom_components/skylight/__init__.py").read_text(encoding="utf-8"))
     nodes = []
@@ -61,16 +61,8 @@ def load_schema(name, helpers):
 
 
 def api_client():
-    tree = ast.parse((ROOT / "custom_components/skylight/api.py").read_text(encoding="utf-8"))
-    nodes = [n for n in tree.body if (
-        isinstance(n, ast.ClassDef) and n.name in {"SkylightAPI", "SkylightAPIError"}
-    ) or (isinstance(n, ast.FunctionDef) and n.name in {"_compact", "_id", "_attrs", "_frame_plus", "_data_rows"})
-        or (isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id in {"_ID_RE", "_PATH_RE"} for t in n.targets))]
-    future = ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0)
-    module = ast.fix_missing_locations(ast.Module(body=[future, *nodes], type_ignores=[]))
-    scope = {"CHORE_STATUS_COMPLETE": "complete", "CHORE_STATUS_PENDING": "pending", "_re": re}
-    exec(compile(module, "<real API client>", "exec"), scope)
-    api = object.__new__(scope["SkylightAPI"])
+    """The real client (skylight_api), with the wire mocked at _request."""
+    api = object.__new__(__import__("test_api_http").load_api_module().SkylightAPI)
     api._request = AsyncMock(return_value={"data": {}})
     return api
 

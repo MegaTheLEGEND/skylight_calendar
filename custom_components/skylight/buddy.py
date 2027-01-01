@@ -21,8 +21,8 @@ from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
 )
+from skylight_api import SkylightAPI, SkylightAPIError, SkylightAuthError
 
-from .api import SkylightAPI, SkylightAPIError, SkylightAuthError
 from .const import DOMAIN, FRAME_SCAN_INTERVAL
 from .errors import raise_write_error
 

@@ -28,14 +28,14 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
-
-from .api import (
+from skylight_api import (
     SkylightAPI,
     SkylightAPIError,
     SkylightAuthError,
-    _data_rows,
-    _frame_plus,
+    data_rows,
+    frame_plus,
 )
+
 from .buddy import SkylightBuddyCoordinator
 from .chore_ids import split_chore_uid
 from .const import (
@@ -569,9 +569,34 @@ DELETE_LIST_SCHEMA = vol.Schema(
     {vol.Required("list_id"): _ID, **_FRAME_ID_FIELD}
 )
 
-DELETE_PHOTO_SCHEMA = vol.Schema(
-    {vol.Required("message_id"): _ID, **_FRAME_ID_FIELD}
+def _has_one_photo_id(data: dict) -> dict:
+    """A photo is addressed by photo_id; message_id is the wire's word for an
+    upload and the field's old name, kept so existing automations keep
+    working — exactly one of the two."""
+    if ("photo_id" in data) == ("message_id" in data):
+        raise vol.Invalid("Supply exactly one of photo_id or message_id")
+    return data
+
+
+DELETE_PHOTO_SCHEMA = vol.All(
+    vol.Schema(
+        {vol.Optional("photo_id"): _ID, vol.Optional("message_id"): _ID, **_FRAME_ID_FIELD}
+    ),
+    _has_one_photo_id,
 )
+
+DEPRECATED_FIELDS_WARNED: set[tuple[str, str]] = set()
+
+
+def _warn_deprecated_field(service: str, field: str, replacement: str) -> None:
+    """Say it once per session: a deprecated field still works, but is going."""
+    if (service, field) not in DEPRECATED_FIELDS_WARNED:
+        DEPRECATED_FIELDS_WARNED.add((service, field))
+        _LOGGER.warning(
+            "skylight.%s: '%s' is deprecated, use '%s' instead (an upload is a message "
+            "on Skylight's wire; the integration says photo)",
+            service, field, replacement,
+        )
 
 DELETE_CHORE_SCHEMA = vol.Schema(
     {vol.Required("chore_id"): _ID, **_FRAME_ID_FIELD}
@@ -990,7 +1015,7 @@ async def _get_meals(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -
             f"get_meals covers at most a year at a time ({_GET_MEALS_MAX_DAYS} days); ask for a narrower range."
         )
     raw = await api.get_meals(frame_id, start.isoformat(), end.isoformat())
-    rows = _data_rows(raw, "meals/sittings")
+    rows = data_rows(raw, "meals/sittings")
     categories = await api.get_meal_categories(frame_id)
     included = raw.get("included")
     bundle = {
@@ -1048,7 +1073,7 @@ async def _get_recipes(api: SkylightAPI, frame_id: str, data: Mapping[str, Any])
     query = (data.get("query") or "").strip().casefold()
     wanted = (data.get("slot") or "").strip().casefold()
     raw = await api.get_recipes(frame_id)
-    rows = _data_rows(raw, "meals/recipes")
+    rows = data_rows(raw, "meals/recipes")
     cats, _ = _meal_included_maps({"meals_included": raw.get("included")})
     recipes: list[dict[str, Any]] = []
     for row in rows:
@@ -1150,7 +1175,8 @@ _PHOTOS_DETAIL_BUDGET_SECONDS = 30.0
 async def _get_photos(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> dict:
     """List the frame's uploaded photos and videos with their IDs (read-only).
 
-    skylight.delete_photo needs the message ID of an upload, and the
+    skylight.delete_photo needs the photo ID of an upload (the wire's
+    ``message`` row), and the
     latest-photo image entity shows only the newest one. The feed is paged
     (``meta.next_page_token``), so pages are followed until ``limit`` is
     reached. ``has_more`` means "more may exist": something was left on the
@@ -1172,7 +1198,7 @@ async def _get_photos(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) 
     seen_tokens: set[str] = set()
     for _ in range(50):
         seen_tokens.add(token)
-        resp = await api.get_messages(frame_id, token)
+        resp = await api.get_photos(frame_id, token)
         if not isinstance(resp, dict):
             break
         items = resp.get("data")
@@ -1209,7 +1235,8 @@ async def _get_photos(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) 
             break
     else:
         has_more = True  # hit the page cap: more may exist
-    # The feed never carries a caption (wire 2026-12-15: the message row has
+    # The feed never carries a caption (wire 2026-12-15: the wire's message row —
+    # an upload — has
     # no such field); the web app reads each photo's details for it. One
     # request per listed photo, bounded by ``limit`` and by an overall budget.
     # A failed read leaves that row without a caption rather than failing the
@@ -1225,7 +1252,7 @@ async def _get_photos(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) 
             _LOGGER.debug("Photo details: budget spent; %d rows left without one", len(photos) - idx)
             break
         try:
-            detail = await api.get_message(frame_id, row["id"])
+            detail = await api.get_photo(frame_id, row["id"])
         except SkylightAuthError as err:
             _LOGGER.debug("Photo %s: details unavailable (%s); stopping", row["id"], type(err).__name__)
             break
@@ -1381,10 +1408,14 @@ async def _delete_list(api: SkylightAPI, frame_id: str, data: Mapping[str, Any])
 async def _delete_photo(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> None:
     """Delete one uploaded photo or video from the frame.
 
-    The message_id comes from skylight.get_photos, or the id attribute of the
-    latest-photo image entity for the newest upload.
+    The photo_id comes from skylight.get_photos, or the id attribute of the
+    latest-photo image entity for the newest upload. ``message_id`` is the
+    field's old name (the wire calls an upload a message); it still works and
+    logs a deprecation once.
     """
-    await api.delete_message(frame_id, data["message_id"])
+    if "photo_id" not in data:
+        _warn_deprecated_field("delete_photo", "message_id", "photo_id")
+    await api.delete_photo(frame_id, data["photo_id"] if "photo_id" in data else data["message_id"])
 
 
 async def _delete_chore(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]) -> None:
@@ -1432,7 +1463,7 @@ async def _remove_stars(api: SkylightAPI, frame_id: str, data: Mapping[str, Any]
     # account first so the refusal is ours and readable; if the check itself
     # fails, let Skylight's own answer decide (best effort, never a block).
     try:
-        plus = _frame_plus(await api.get_frames(), frame_id)
+        plus = frame_plus(await api.get_frames(), frame_id)
     except (SkylightAPIError, SkylightAuthError):
         # Not a subclass pair: an auth failure on the pre-check must also let
         # Skylight's own answer decide (the real call is translated there).
@@ -1673,10 +1704,11 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 api_message=f"Skylight upload failed: {err}",
             )
 
-        msg_ids = (result or {}).get("data", {}).get("message_ids", [])
+        # the wire's upload reply calls them message_ids; here they are photo ids
+        photo_ids = (result or {}).get("data", {}).get("message_ids", [])
         _LOGGER.info(
-            "Skylight upload_media: success, message_ids=%s (frame %s)",
-            msg_ids, frame_id,
+            "Skylight upload_media: success, photo_ids=%s (frame %s)",
+            photo_ids, frame_id,
         )
 
         # Kick the photos coordinator to refresh quickly so image.<frame>_latest_photo

@@ -36,13 +36,19 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
-
-from .api import (
+from skylight_api import (
     SkylightAPI,
     SkylightAPIError,
     SkylightAuthError,
+    SkylightInvalidCredentials,
+    SkylightInvalidMfaCode,
+    SkylightLoginError,
+    SkylightMfaRequired,
+    async_answer_mfa_challenge,
+    async_fetch_authorization_code,
     exchange_authorization_code,
 )
+
 from .const import (
     CONF_ACCESS_TOKEN,
     CONF_DEVICE_FINGERPRINT,
@@ -61,15 +67,6 @@ from .const import (
 )
 
 CONF_MFA_CODE = "mfa_code"
-
-from .password_login import (
-    SkylightInvalidCredentials,
-    SkylightInvalidMfaCode,
-    SkylightLoginError,
-    SkylightMfaRequired,
-    async_answer_mfa_challenge,
-    async_fetch_authorization_code,
-)
 
 _LOGGER = logging.getLogger(__name__)
 

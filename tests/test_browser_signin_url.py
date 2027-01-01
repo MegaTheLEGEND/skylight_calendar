@@ -31,7 +31,8 @@ PKG = Path(__file__).resolve().parents[1] / "custom_components/skylight"
 
 
 def _load_const():
-    spec = importlib.util.spec_from_file_location("skylight_const_for_test", PKG / "const.py")
+    # const.py imports skylight_api absolutely, so a bare spec load works
+    spec = importlib.util.spec_from_file_location("skylight_const_under_test", PKG / "const.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

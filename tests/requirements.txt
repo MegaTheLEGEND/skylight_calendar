@@ -4,3 +4,5 @@ voluptuous>=0.15
 PyYAML>=6.0
 # Only for test_api_http.py (HTTP-level client tests); skipped when missing.
 aiohttp>=3.9
+# The client library the component deploys (manifest requirements pin)
+skylight_api==0.3.1

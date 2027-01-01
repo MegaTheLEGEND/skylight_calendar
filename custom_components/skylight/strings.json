@@ -439,11 +439,15 @@
     },
     "delete_photo": {
       "name": "Delete photo",
-      "description": "Permanently delete one uploaded photo or video from the frame. Find the message ID with the Get photos action, or in the id attribute of the latest-photo image entity. Like Upload media, this needs an administrator when a signed-in user runs it.",
+      "description": "Permanently delete one uploaded photo or video from the frame. Find the photo ID with the Get photos action, or in the id attribute of the latest-photo image entity. Like Upload media, this needs an administrator when a signed-in user runs it.",
       "fields": {
+        "photo_id": {
+          "name": "Photo ID",
+          "description": "ID of the photo or video to delete, from the Get photos action or the id attribute of the latest-photo image entity."
+        },
         "message_id": {
-          "name": "Message ID",
-          "description": "ID of the photo or video to delete, from the Get photos action."
+          "name": "Message ID (deprecated)",
+          "description": "The old name for photo_id, kept so existing automations keep working (an upload is a message on Skylight's wire). New automations use photo_id."
         },
         "frame_id": {
           "name": "Frame ID",
@@ -631,7 +635,7 @@
     },
     "get_photos": {
       "name": "Get photos",
-      "description": "List the photos and videos on the frame with their IDs, newest first, to find the message ID for the Delete photo action. Each item's caption and sender name are read from its details, one request per item. Returns data: photos (id, caption, sender_name, created_at, asset_type, status, sender_id), count, and has_more, which means more may exist beyond the limit.",
+      "description": "List the photos and videos on the frame with their IDs, newest first, to find the photo ID for the Delete photo action. Each item's caption and sender name are read from its details, one request per item. Returns data: photos (id, caption, sender_name, created_at, asset_type, status, sender_id), count, and has_more, which means more may exist beyond the limit.",
       "fields": {
         "limit": {
           "name": "Limit",

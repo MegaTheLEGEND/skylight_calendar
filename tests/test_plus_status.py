@@ -35,7 +35,7 @@ def load_fn(source: str, name: str, scope: dict, cls: str | None = None):
 class FramePlusTests(unittest.TestCase):
     def setUp(self):
         self.mod = load_api_module()
-        self.frame_plus = self.mod._frame_plus
+        self.frame_plus = self.mod.frame_plus
 
     def test_normalises_the_frame_payload(self):
         self.assertEqual(self.frame_plus([PLUS_FRAME], "1234567"), {"active": True, "trialing": False, "trial_expires_at": None, "trial_offers": []})
@@ -59,13 +59,6 @@ class FramePlusTests(unittest.TestCase):
         frames = asyncio_run(api.get_frames())
         self.assertEqual(frames, [PLUS_FRAME])
 
-    def test_plus_access_is_gone(self):
-        self.assertFalse(hasattr(self.mod, "get_plus_access") or hasattr(self.mod, "_plus_status"))
-        src = (PKG / "api.py").read_text(encoding="utf-8")
-        self.assertNotIn("def get_plus_access", src)
-        self.assertNotIn("def _plus_status", src)
-
-
 def asyncio_run(coro):
     import asyncio
 
@@ -75,7 +68,7 @@ def asyncio_run(coro):
 class FrameCoordinatorPlusTests(unittest.IsolatedAsyncioTestCase):
     def coordinator(self, frames, fail=None):
         mod = load_api_module()
-        scope = {"SkylightAuthError": mod.SkylightAuthError, "SkylightAPIError": mod.SkylightAPIError, "UpdateFailed": type("UpdateFailed", (Exception,), {}), "ConfigEntryAuthFailed": type("CENF", (Exception,), {}), "_LOGGER": __import__("logging").getLogger("offline"), "_frame_plus": mod._frame_plus}
+        scope = {"SkylightAuthError": mod.SkylightAuthError, "SkylightAPIError": mod.SkylightAPIError, "UpdateFailed": type("UpdateFailed", (Exception,), {}), "ConfigEntryAuthFailed": type("CENF", (Exception,), {}), "_LOGGER": __import__("logging").getLogger("offline"), "frame_plus": mod.frame_plus}
 
         async def get_devices(frame_id):
             return [{"id": "77", "attributes": {"brightness": 100}}]
@@ -111,7 +104,7 @@ class RemoveStarsPreCheckTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.scope, self.schema = load_schema("ADJUST_STARS_SCHEMA", {"_has_star_recipients"})
         self.mod = load_api_module()
-        self.scope["_frame_plus"] = self.mod._frame_plus
+        self.scope["frame_plus"] = self.mod.frame_plus
 
     def api(self, frames, fail=None):
         calls = []

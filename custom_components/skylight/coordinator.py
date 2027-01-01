@@ -12,14 +12,14 @@ from homeassistant.config_entries import ConfigEntryAuthFailed
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
-
-from .api import (
+from skylight_api import (
     SkylightAPI,
     SkylightAPIError,
     SkylightAuthError,
-    _data_rows,
-    _frame_plus,
+    data_rows,
+    frame_plus,
 )
+
 from .const import (
     CALENDAR_SCAN_INTERVAL,
     DOMAIN,
@@ -263,7 +263,7 @@ class SkylightListsCoordinator(DataUpdateCoordinator):
                 raise SkylightAPIError(
                     "lists → 200 with an unexpected shape (no data member)"
                 )
-            entries = _data_rows(lists_resp, "lists")
+            entries = data_rows(lists_resp, "lists")
         except SkylightAuthError as err:
             raise ConfigEntryAuthFailed(f"Auth failed: {err}") from err
         except SkylightAPIError as err:
@@ -482,9 +482,9 @@ class SkylightFrameCoordinator(DataUpdateCoordinator):
         # Calendar Plus status rides along on the frame's poll (best effort: the
         # device read above already validated auth, so a failure here is only
         # the sensor going unknown until the next poll). It comes from the
-        # frames payload, not plus_access — see api._frame_plus.
+        # frames payload, not plus_access — see skylight_api.frame_plus.
         try:
-            result["plus"] = _frame_plus(await self.api.get_frames(), self.frame_id)
+            result["plus"] = frame_plus(await self.api.get_frames(), self.frame_id)
         except (SkylightAPIError, SkylightAuthError) as err:
             _LOGGER.debug("frames fetch for Plus status failed: %s", err)
         return result
@@ -511,7 +511,7 @@ class SkylightPhotosCoordinator(DataUpdateCoordinator):
 
     async def _async_update_data(self) -> list[dict]:
         try:
-            resp = await self.api.get_messages(self.frame_id)
+            resp = await self.api.get_photos(self.frame_id)
         except SkylightAuthError as err:
             raise ConfigEntryAuthFailed(f"Auth failed: {err}") from err
         except SkylightAPIError as err:
