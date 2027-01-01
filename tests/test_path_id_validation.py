@@ -51,47 +51,6 @@ def load_schemas(names):
     return scope
 
 
-def path_guard_offenders(source: str) -> list[str]:
-    """Static check of how a module builds ``/api/`` paths.
-
-    Flags: an f-string holding ``/api`` that interpolates an id-looking value
-    (anything whose text contains ``_id``) not wrapped in ``_id(...)``; an
-    ``/api`` literal built with ``+``, ``+=``, ``%``, ``str.join`` or
-    ``.format`` — the client uses none of these, so they are refused outright. It
-    cannot see an id renamed through an alias, or a template reached through a
-    variable; ``_request_once`` is what covers those.
-    """
-    tree = ast.parse(source)
-    offenders = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.JoinedStr):
-            text = "".join(str(v.value) for v in node.values if isinstance(v, ast.Constant))
-            if "/api" not in text:
-                continue
-            for part in node.values:
-                if not isinstance(part, ast.FormattedValue):
-                    continue
-                wrapped = (isinstance(part.value, ast.Call) and isinstance(part.value.func, ast.Name)
-                           and part.value.func.id == "_id")
-                expr = ast.unparse(part.value)
-                if not wrapped and "_id" in expr:
-                    offenders.append(f"line {part.lineno}: {{{expr}}} in {text.strip()!r}")
-        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
-            for side in (node.left, node.right):
-                if isinstance(side, ast.Constant) and isinstance(side.value, str) and "/api" in side.value:
-                    offenders.append(f"line {node.lineno}: {type(node.op).__name__} on an /api literal")
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "join"
-                and node.args and isinstance(node.args[0], (ast.List, ast.Tuple))):
-            for elt in node.args[0].elts:
-                if isinstance(elt, ast.Constant) and isinstance(elt.value, str) and "/api" in elt.value:
-                    offenders.append(f"line {node.lineno}: str.join on an /api literal")
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "format"
-                and isinstance(node.func.value, ast.Constant)
-                and isinstance(node.func.value.value, str) and "/api" in node.func.value.value):
-            offenders.append(f"line {node.lineno}: .format() on an /api literal")
-    return offenders
-
-
 class SchemaTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
