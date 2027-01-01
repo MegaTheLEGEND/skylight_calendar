@@ -569,6 +569,7 @@ delete_photo:
         (an upload is a message on Skylight's wire). New automations use
         photo_id.
       required: false
+      advanced: true
       example: "1234567"
       selector:
         text: {}

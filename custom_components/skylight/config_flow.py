@@ -40,6 +40,12 @@ from skylight_api import (
     SkylightAPI,
     SkylightAPIError,
     SkylightAuthError,
+    SkylightInvalidCredentials,
+    SkylightInvalidMfaCode,
+    SkylightLoginError,
+    SkylightMfaRequired,
+    async_answer_mfa_challenge,
+    async_fetch_authorization_code,
     exchange_authorization_code,
 )
 
@@ -61,15 +67,6 @@ from .const import (
 )
 
 CONF_MFA_CODE = "mfa_code"
-
-from skylight_api import (
-    SkylightInvalidCredentials,
-    SkylightInvalidMfaCode,
-    SkylightLoginError,
-    SkylightMfaRequired,
-    async_answer_mfa_challenge,
-    async_fetch_authorization_code,
-)
 
 _LOGGER = logging.getLogger(__name__)
 

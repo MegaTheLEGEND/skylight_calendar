@@ -52,15 +52,9 @@ SCOPE = {
 }
 
 
-def _load_data_rows():
-    # the lists coordinator validates its collection through the client's
-    # data_rows; the installed skylight_api package is the real one
-    from test_api_http import load_api_module
-
-    return load_api_module().data_rows
 
 
-SCOPE["data_rows"] = _load_data_rows()
+SCOPE["data_rows"] = _mod.data_rows
 
 
 def load_coord_update(source_name, class_name):
