@@ -26,15 +26,20 @@ It talks to Skylight's cloud service, so it works with any Home Assistant instal
 
 ## The Skylight clients
 
-Three clients of one wire. Its contract — an OpenAPI spec with per-operation
-provenance, per-domain digests and a conformance matrix across all three —
-lives with the Python SDK, and the other two are checked against it.
+Four clients, one wire. The canonical contract — an OpenAPI 3.1 spec with
+per-operation provenance, per-domain digests, and a conformance matrix across
+all of them — lives in its own repo,
+[skylight-community/skylight-openapi](https://github.com/skylight-community/skylight-openapi),
+rendered at
+[skylight-community.github.io/skylight-openapi](https://skylight-community.github.io/skylight-openapi/).
 
 | Repo | What it is | Status |
 |---|---|---|
-| [devinslick/skylight-api](https://github.com/devinslick/skylight-api) | The Python SDK (`pip install skylight_api`): aiohttp-native, typed, refuses locally where the wire fails silently — and the wire spec itself. | Beta, 0.x |
-| **[MegaTheLEGEND/skylight_calendar](https://github.com/MegaTheLEGEND/skylight_calendar)** | The Home Assistant integration (HACS): calendar events, chores, meals, lists, stars, Task Box, device settings and photo upload as entities and actions. | Maintained, 3.x |
-| [devinslick/skylight-cli](https://github.com/devinslick/skylight-cli) | The terminal client, written in Blood: a noun-verb surface at parity with the SDK, names instead of ids, tokens that renew silently, an agent skill embedded in the binary. | Pre-alpha, personal use |
+| [skylight-community/skylight-openapi](https://github.com/skylight-community/skylight-openapi) | The wire contract: the OpenAPI 3.1 spec, per-domain digests, and the cross-client conformance matrix. | Maintained |
+| [skylight-community/skylight-api](https://github.com/skylight-community/skylight-api) | The Python SDK (`pip install skylight_api`): aiohttp-native, typed, refuses locally where the wire fails silently. | Beta, 0.x |
+| [skylight-community/pyskylight](https://github.com/skylight-community/pyskylight) | The async Python client (aiohttp): an independent implementation of the same wire, consolidating into this ecosystem ([#94](https://github.com/skylight-community/skylight_calendar/issues/94)). | Beta, 2026.12.x |
+| **[skylight-community/skylight_calendar](https://github.com/skylight-community/skylight_calendar)** | The Home Assistant integration (HACS): calendar events, chores, meals, lists, stars, Task Box, device settings and photo upload as entities and actions. | Maintained, 3.x |
+| [skylight-community/skylight-cli](https://github.com/skylight-community/skylight-cli) | The terminal client, written in Blood: a noun-verb surface at parity with the SDK, names instead of ids, tokens that renew silently, an agent skill embedded in the binary. | Pre-alpha, personal use |
 
 ---
 
@@ -81,7 +86,7 @@ You need a folder named `skylight` inside the `custom_components` folder of your
 <configuration folder>/custom_components/skylight/manifest.json
 ```
 
-**1. Download the integration.** On the [repository page](https://github.com/skylight-community/skylight_calendar), select **Code → Download ZIP** (or download a `.zip` from the [Releases page](https://github.com/skylight-community/skylight_calendar/releases) when one is published). Then unzip it:
+**1. Download the integration.** On the [repository page](https://github.com/skylight-community/skylight_calendar), select **Code → Download ZIP**, or download the latest release from the [Releases page](https://github.com/skylight-community/skylight_calendar/releases). Then unzip it:
 
 - **Windows:** right-click the file → **Extract All…**
 - **macOS:** double-click the file.
@@ -126,9 +131,12 @@ the integration manifest — Home Assistant installs it at setup, and the test
 suite runs against the same pinned version, so what the tests exercise is what
 deploys. Never vendor a copy: fix the library, release, and bump the pin.
 
-That repository is also the wire's source of truth — an OpenAPI contract with
-per-operation provenance and per-domain digests under `skills/skylight-api/` —
-and this integration is checked against it.
+The wire's source of truth is its own repo —
+[skylight-community/skylight-openapi](https://github.com/skylight-community/skylight-openapi)
+(rendered at
+[skylight-community.github.io/skylight-openapi](https://skylight-community.github.io/skylight-openapi/)):
+the OpenAPI 3.1 contract with per-operation provenance, per-domain digests in
+`docs/`, and a conformance matrix — and this integration is checked against it.
 
 ## Setup
 
