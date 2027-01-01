@@ -1,28 +1,21 @@
-"""Record ids are validated before they become URL path segments.
+"""The service schemas validate record ids before they reach the client.
 
 yarl resolves ``..`` when a URL is built from a string, so an id like
-``../chores/1`` interpolated into ``/api/frames/{fid}/lists/{id}`` turned a
-delete on one list into ``DELETE /api/frames/{fid}/chores/1`` — and enough
-``../`` reached another frame. Two runtime layers now refuse that:
-
-* ``api._id`` — every id at a call site; letters, digits, ``-`` and ``_`` only,
-  named in the error when refused;
-* ``api._request_once`` — the finished path must be ``/api/`` plus id-safe
-  segments, whatever way the string was assembled (alias, concatenation,
-  ``.format``, ``%``). This is the layer that cannot be bypassed.
-
-The service schemas apply the same rule so users get a validation error
-instead of an API one. The static guard here catches the obvious forgets in
-the client package (``skylight_api/client.py``) and is honest about what it
-cannot see.
+``../chores/1`` reaching a path turned a delete on one list into
+``DELETE /api/frames/{fid}/chores/1``. The client refuses such ids twice
+over — ``skylight_api._id`` at every call site and ``_request_once`` on the
+finished path, whatever way the string was assembled — and the client's own
+suite pins that contract (skylight-community/skylight-api,
+``tests/unit/test_path_guard.py``, including the static source guard and its
+mutant fixtures). This file carries the integration side: the service
+schemas apply the same rule so users get a validation error instead of an
+API one.
 
 Run from the repository root: python -m unittest discover -s tests -v
 """
 from __future__ import annotations
 
 import ast
-import importlib.util
-import sys
 import types
 import unittest
 from pathlib import Path
@@ -31,23 +24,9 @@ import voluptuous as vol
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = ROOT / "custom_components" / "skylight"
-# The client package is where paths are built now.
-CLIENT_SRC = Path(importlib.util.find_spec("skylight_api.client").origin)
-ID_NAMES = ("frame_id", "device_id", "alarm_id", "event_id", "list_id", "item_id",
-            "chore_id", "reward_id", "recipe_id", "photo_id", "message_id")
 
 TRAVERSALS = ("..", "../lists/42", "../../../frames/other/messages/1",
               "1/../..", "1?x=1", "1#frag", "a/b", "", "123\n")
-
-
-def load_api():
-    """The real client module, without running the package __init__."""
-    name = "_skylight_ids"
-    if f"{name}.api" in sys.modules:
-        return sys.modules[f"{name}.api"]
-    from test_api_http import load_api_module
-
-    return load_api_module()
 
 
 def _cv_string(value):
@@ -111,81 +90,6 @@ def path_guard_offenders(source: str) -> list[str]:
                 and isinstance(node.func.value.value, str) and "/api" in node.func.value.value):
             offenders.append(f"line {node.lineno}: .format() on an /api literal")
     return offenders
-
-
-class IdSegmentTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.mod = load_api()
-
-    def test_valid_ids_pass_through_unchanged(self):
-        for value in ("1962469057", "12345-2026-11-11-1400", "abc_DEF-9", 42):
-            with self.subTest(value=value):
-                self.assertEqual(self.mod._id(value), str(value))
-
-    def test_anything_that_could_shape_a_path_is_refused(self):
-        for value in TRAVERSALS + ("a.b", "a b"):
-            with self.subTest(value=value), self.assertRaises(self.mod.SkylightAPIError) as ctx:
-                self.mod._id(value)
-            self.assertIn("not an identifier", str(ctx.exception))
-
-    def test_none_and_booleans_are_not_ids(self):
-        # str(None) would build /api/frames/None/… and surface as an opaque 404.
-        for value in (None, True, False):
-            with self.subTest(value=value), self.assertRaises(self.mod.SkylightAPIError):
-                self.mod._id(value)
-
-
-class PathGuardTests(unittest.TestCase):
-    def test_the_client_builds_paths_only_through_id(self):
-        self.assertEqual(path_guard_offenders((CLIENT_SRC).read_text(encoding="utf-8")), [])
-
-    def test_every_id_name_in_the_module_is_wrapped(self):
-        # Sanity check that the guard is looking at real paths: every id name
-        # the client interpolates is wrapped somewhere.
-        tree = ast.parse(CLIENT_SRC.read_text(encoding="utf-8"))
-        unparsed = ast.unparse(tree)
-        wrapped = {n.id for node in ast.walk(tree)
-                   if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_id"
-                   for arg in node.args for n in ast.walk(arg) if isinstance(n, ast.Name)}
-        present = {name for name in ID_NAMES if f"_id({name})" in unparsed or f"{{{name}}}" in unparsed}
-        self.assertTrue(present, "no id names found in the client at all")
-        self.assertTrue(present <= wrapped, sorted(present - wrapped))
-
-    def test_the_guard_fails_on_the_mutants_it_claims_to_catch(self):
-        # Negative fixtures: the guard must itself be shown to fail.
-        caught = {
-            "bare": 'p = f"/api/frames/{frame_id}/lists"',
-            "attribute": 'p = f"/api/frames/{self._frame_id}/lists"',
-            "concat": 'p = "/api/frames/" + frame_id + "/lists"',
-            "augassign": 'p = "x"\np += "/api/frames/" + frame_id',
-            "format": 'p = "/api/frames/{}/lists".format(frame_id)',
-            "percent": 'p = "/api/frames/%s/lists" % frame_id',
-            "join": 'p = "".join(["/api/frames/", frame_id, "/lists"])',
-            "split_constant": 'p = "/api" + f"/frames/{frame_id}/lists"',
-        }
-        for label, snippet in caught.items():
-            with self.subTest(mutant=label):
-                self.assertTrue(path_guard_offenders(snippet), f"guard passed mutant {label}")
-
-    def test_the_guard_is_honest_about_what_it_cannot_see(self):
-        # An id renamed through an alias, or a template reached through a
-        # variable, is invisible to a static check; the runtime boundary
-        # (test_api_http) is what refuses those.
-        blind = {
-            "alias": 'lid = list_id\np = f"/api/frames/{_id(frame_id)}/lists/{lid}"\n',
-            "template_var": 't = "/api/frames/%s/lists"\np = t % frame_id\n',
-        }
-        for label, snippet in blind.items():
-            with self.subTest(mutant=label):
-                self.assertEqual(path_guard_offenders(snippet), [])
-
-    def test_well_built_paths_pass_the_guard(self):
-        good = (
-            'p = f"/api/frames/{_id(frame_id)}/devices/{_id(device_id)}/{action}"\n'
-            'q = f"/api/frames/{_id(frame_id)}/chores/create_multiple"\n'
-        )
-        self.assertEqual(path_guard_offenders(good), [])
 
 
 class SchemaTests(unittest.TestCase):

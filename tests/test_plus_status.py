@@ -59,15 +59,6 @@ class FramePlusTests(unittest.TestCase):
         frames = asyncio_run(api.get_frames())
         self.assertEqual(frames, [PLUS_FRAME])
 
-    def test_plus_access_is_gone(self):
-        self.assertFalse(hasattr(self.mod, "get_plus_access") or hasattr(self.mod, "_plus_status"))
-        import importlib
-
-        src = Path(importlib.import_module("skylight_api.client").__file__).read_text(encoding="utf-8")
-        self.assertNotIn("def get_plus_access", src)
-        self.assertNotIn("def _plus_status", src)
-
-
 def asyncio_run(coro):
     import asyncio
 

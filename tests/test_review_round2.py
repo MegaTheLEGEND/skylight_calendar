@@ -11,7 +11,6 @@ Run: python -m unittest discover -s tests -v
 from __future__ import annotations
 
 import ast
-import importlib.util
 import re
 import unittest
 from pathlib import Path
@@ -158,14 +157,10 @@ class LatestPhotoCacheTests(unittest.TestCase):
 
 
 class TokenRedactionTests(unittest.TestCase):
-    def test_no_token_response_is_embedded_in_exception_text(self):
-        src = Path(importlib.util.find_spec("skylight_api.client").origin).read_text(encoding="utf-8")
-        self.assertNotIn("{data}", src)
-        self.assertEqual(src.count("(keys: {sorted(data)"), 3)  # the client guards one more site
-
     def test_token_values_never_reach_config_flow_logs(self):
-        # The config flow logs the exception text verbatim, so keeping tokens
-        # out of the messages (above) is what keeps them out of the log.
+        # The config flow logs the exception text verbatim. The client half of
+        # this guard — reply payloads never interpolated into exception text —
+        # lives in skylight-api (tests/unit/test_source_guards.py).
         self.assertIn("_LOGGER.warning(\"OAuth code exchange failed: %s\", err)", (PKG / "config_flow.py").read_text(encoding="utf-8"))
 
 
